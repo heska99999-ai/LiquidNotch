@@ -416,7 +416,7 @@ fn pillole(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
 }
 
 /// Il video dimostrativo (`docs/demo.py`): da stdin arriva lo sfondo di ogni fotogramma, su stdout escono
-/// il puntatore (x, y, opacità, premuto), dove finisce il notch in basso e i suoi pixel. FILM=promo e FILM=update sono quelli corti (`docs/promo.py`).
+/// il puntatore (x, y, opacità, premuto), dove finisce il notch in basso e i suoi pixel. FILM=promo, update e reply sono quelli corti (`docs/promo.py`).
 fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     use crate::animation::Spring;
     use crate::appunti::{Cosa, Miniatura, Ritaglio};
@@ -441,7 +441,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     let testo = |id, t: &str| v(id, Cosa::Testo(t.into()), t);
     d.appunti = [testo(1, "See you at 9 in front of the cinema?"), v(2, Cosa::Immagine { dib: Arc::new(Vec::new()), mini: Arc::new(Miniatura { w: 160, h: 90, px }), w: 2560, h: 1440 }, "2560 × 1440"), testo(3, "https://example.com/a/long/page"), testo(4, "184 726")].into_iter().collect();
 
-    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Rotella(f32), Cuffie, Finito, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto }
+    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Rotella(f32), Cuffie, Finito, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto, Chiede(&'static str, &'static str, &'static str), Tolto(&'static str) }
     use Fa::*;
     // I primi due secondi e mezzo non si vedono: servono a partire con la canzone già in corso
     let promo = [
@@ -458,6 +458,12 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
         (12.9, Musica), (13.7, Basta), (14.3, Aspetta("Write the release notes", "b")), (16.9, Risposto), (17.3, Zitta),
         (20.0, Aspetta("Fix the checkout page", "a")),
     ];
+    let reply = [
+        (2.36, Chiede("Claude Code", "Claude Code · website", "cli:claude-1:1")), (5.75, Chiede("Codex", "Codex · shop-api", "cli:codex-1:1")),
+        (8.75, Chiede("Antigravity", "Antigravity · Release notes", "cli:agy-1:1")), (11.45, Chiede("Claude", "Settings page", "a")),
+        (13.0, Va(380.0, 330.0)), (13.45, Su(HitId::Attesa2)), (14.25, Clic), (14.3, Basta), (14.75, Va(420.0, 380.0)), (14.95, Via), (16.55, Tolto("cli:agy-1:1")),
+        (20.0, Risposto), (20.36, Chiede("Claude Code", "Claude Code · website", "cli:claude-1:1")),
+    ];
     let demo = [
         (1.5, Va(330.0, 34.0)), (2.3, Apri), (3.1, Su(HitId::Casa1)),
         (4.7, Su(HitId::TabControl)), (5.2, Clic), (5.9, Su(HitId::CcVolSlider)), (6.5, Tira(true)), (6.6, Va(-70.0, 0.0)), (7.2, Va(60.0, 0.0)), (7.9, Tira(false)),
@@ -471,6 +477,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     let copione: &[(f32, Fa)] = match std::env::var("FILM").as_deref() {
         Ok("promo") => &promo,
         Ok("update") => &update,
+        Ok("reply") => &reply,
         _ => &demo,
     };
     let mut r = Renderer::new(96.0 * scala).expect("renderer");
@@ -516,6 +523,12 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                     evento(Tipo::T3Aspetta, titolo, "Waiting for your reply");
                     d.eventi[0].apri = thread.into();
                 }
+                Chiede(chi, titolo, thread) => {
+                    d.t3.push(crate::t3::Lavoro { thread: thread.into(), titolo: titolo.into(), chi: chi.into(), inizio: ora, aspetta: true });
+                    evento(Tipo::T3Aspetta, titolo, "Waiting for your reply");
+                    d.eventi[0].apri = thread.into();
+                }
+                Tolto(thread) => d.t3.retain(|l| &*l.thread != thread),
                 Fatto => evento(Tipo::T3Finito, "Fix the checkout page", "Finished · 4 min"),
                 Risposto => d.t3.clear(),
                 Chiudi => aperto = false,
@@ -577,7 +590,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 d.audio.volume = ((cx.pos - q.left) / (q.right - q.left)).clamp(0.0, 1.0);
             }
         }
-        let hover = sotto(&r, cx.pos, cy.pos).filter(|_| aperto);
+        let hover = sotto(&r, cx.pos, cy.pos).filter(|id| aperto || HitId::ATTESA.contains(id));
         m.set_cursor(cx.pos, cy.pos, ca.target > 0.5 && aperto && cy.pos < CANVAS_H);
         let vol = tira.then_some(d.audio.volume);
         m.sync_targets(aperto, tab, false, false, tira, false, false, &d, None, vol, None, None);

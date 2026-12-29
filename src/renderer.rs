@@ -47,6 +47,8 @@ pub struct Renderer {
     hwnd: HWND,
     pub(crate) copertina: Option<Copertina>,
     icone_app: RefCell<HashMap<String, Option<ID2D1Bitmap>>>,
+    /// Il logo nella bolla: resta anche mentre si chiude, quando non aspetta più nessuno
+    pub(crate) figura_bolla: (String, &'static str),
     id_sfondo: u64,
     luma: f32,
     pub(crate) alfa: f32,
@@ -166,6 +168,7 @@ impl Renderer {
                 hwnd: HWND::default(),
                 copertina: None,
                 icone_app: Default::default(),
+                figura_bolla: Default::default(),
                 id_sfondo: 0,
                 luma: 0.15,
                 alfa: 1.0,

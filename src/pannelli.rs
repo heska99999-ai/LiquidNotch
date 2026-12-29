@@ -369,7 +369,10 @@ impl Renderer {
                     self.cerchio(x, y, raggio - 5.0, inchiostro(0.62));
                 }
                 let l = raggio * 0.98;
-                let (chiave, segno) = crate::t3::principale(d).map(|l| crate::t3::figura(d, &l.thread)).unwrap_or_default();
+                if let Some(l) = crate::t3::principale(d) {
+                    self.figura_bolla = crate::t3::figura_di(&l.chi, &l.thread);
+                }
+                let (chiave, segno) = self.figura_bolla.clone();
                 self.icona_app(&chiave, r(x - l * 0.5, y - l * 0.5, l, l), c, segno);
                 let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
                 let quanti = if aspetta { crate::t3::in_attesa(d).count() } else { d.t3.len() };
