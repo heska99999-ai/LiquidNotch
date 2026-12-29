@@ -627,7 +627,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("sistema", true, ActiveTab::Monitor, Some(HitId::ProcApri)), ("processi", true, ActiveTab::Monitor, Some(HitId::ProcVia0)),
         ("timer", true, ActiveTab::Timer, Some(HitId::MinutiPiu)), ("timer_corre", true, ActiveTab::Timer, None),
         ("appunti_vuoti", true, ActiveTab::Appunti, None), ("appunti", true, ActiveTab::Appunti, Some(HitId::Rit1)), ("copiato", true, ActiveTab::Appunti, None), ("agenti", true, ActiveTab::Agenti, None), ("agenti_molti", true, ActiveTab::Agenti, None),
-        ("impostazioni", true, ActiveTab::Impostazioni, Some(HitId::ImpTutte)), ("notifiche", true, ActiveTab::ControlCenter, None),
+        ("notifiche", true, ActiveTab::ControlCenter, None),
         ("gruppi", true, ActiveTab::ControlCenter, None), ("gruppo_aperto", true, ActiveTab::ControlCenter, None), ("scarta", true, ActiveTab::ControlCenter, None), ("vuote", true, ActiveTab::ControlCenter, None),
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
@@ -712,7 +712,6 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                     d.notifications.items.remove(2);
                 }
             }
-            "impostazioni" => d.agenti.clear(),
             "vuote" => {
                 notif = true;
                 d.notifications.items.clear();

@@ -16,7 +16,6 @@ pub enum ActiveTab {
     File,          // "Ripiano"
     Appunti,
     Agenti, // quanto resta agli agenti IA
-    Impostazioni, // dall'ingranaggio
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -189,7 +188,7 @@ impl AppConfig {
             ActiveTab::File => self.schede.ripiano,
             ActiveTab::Appunti => self.appunti,
             ActiveTab::Agenti => self.schede.agenti,
-            ActiveTab::ControlCenter | ActiveTab::Impostazioni => true,
+            ActiveTab::ControlCenter => true,
         }
     }
 

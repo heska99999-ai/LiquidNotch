@@ -211,23 +211,6 @@ impl Renderer {
         });
     }
 
-    /// Un filo con una goccia: spenta è un anello vuoto, accesa si riempie di luce.
-    fn interruttore(&self, dx: f32, cy: f32, v: f32, luce: f32) {
-        const CORSA: f32 = 18.0;
-        let x0 = dx - 8.0 - CORSA;
-        let a = v.clamp(0.0, 1.0);
-        let x = x0 + CORSA * v.clamp(-0.08, 1.08);
-        self.pieno(r(x0 - 5.0, cy - 2.0, CORSA + 10.0, 4.0), 2.0, bianco(0.16 + 0.08 * luce));
-        self.pieno(r(x0 - 5.0, cy - 2.0, x - x0 + 5.0, 4.0), 2.0, col(ACCENTO, 0.55 * a));
-        // La goccia si allunga mentre corre
-        let st = (a * (1.0 - a) * 4.0) * 5.0;
-        let goccia = |raggio: f32, c: D2D1_COLOR_F| self.pieno(r(x - raggio - st * 0.5, cy - raggio + st * 0.12, 2.0 * raggio + st, 2.0 * raggio - st * 0.24), raggio, c);
-        goccia(11.0 + luce, col(ACCENTO, 0.20 * a));
-        goccia(7.5, bianco(0.62 + 0.38 * a));
-        goccia(5.6 * (1.0 - a), rgba(58, 52, 88, 1.0 - a));
-        goccia(7.5, col(ACCENTO, 0.45 * a));
-    }
-
     // ── Pillola ──────────────────────────────────────────────────────────────
 
     pub(crate) fn pillola(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, m: &MotionState, d: &AppData) {
@@ -721,7 +704,7 @@ impl Renderer {
         const ULTIMA: usize = 7;
         let pos = m.tab_x.pos;
         // Con le notifiche o le impostazioni aperte nessuna scheda è accesa
-        let attive = (1.0 - nf.max(m.fuori.pos)).clamp(0.0, 1.0);
+        let attive = (1.0 - nf).clamp(0.0, 1.0);
         let peso = |i: usize| (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * attive;
         let nome_w = |se: &Self, i: usize| se.car.larghezza(voci[i].1, 12.0, S) + 10.0;
         // Quelle tolte nelle impostazioni non occupano posto, a meno che non siano aperte
@@ -773,14 +756,13 @@ impl Renderer {
         let x = camp - 21.0 - self.car.larghezza("GPU", 8.4, S) - 3.4 - self.car.larghezza("88°", 12.0, S);
         self.calore(x, cy - 7.2, 12.0, "GPU", gradi_gpu(d));
         self.calore(x, cy + 7.2, 12.0, "CPU", gradi_cpu(d));
-        let imp = m.fuori.pos.clamp(0.0, 1.0) * (1.0 - nf);
-        for (x, id, attivo) in [(camp, HitId::NotifBellToggle, nf), (ingr, HitId::Ingranaggio, imp), (punta, HitId::PinToggle, 0.0)] {
+        for (x, id, attivo) in [(camp, HitId::NotifBellToggle, nf), (ingr, HitId::Ingranaggio, 0.0), (punta, HitId::PinToggle, 0.0)] {
             let hov = m.hover[id as usize];
             self.cerchio(x, cy, 14.0, bianco(0.17 * attivo + 0.10 * hov * (1.0 - attivo)));
             self.zona(true, r(x - 15.0, cy - 16.0, 30.0, 32.0), id);
         }
         let hi = m.hover[HitId::Ingranaggio as usize];
-        self.attorno(ingr, cy, 1.0 + 0.06 * hi, m.fuori.pos * 1.05, || self.icona(if imp > 0.5 { "gear-six+" } else { "gear-six" }, ingr, cy, 16.5, bianco(0.72 + 0.25 * hi.max(imp))));
+        self.attorno(ingr, cy, 1.0 + 0.06 * hi, 0.52 * hi, || self.icona("gear-six", ingr, cy, 16.5, bianco(0.72 + 0.25 * hi)));
         let hb = m.hover[HitId::NotifBellToggle as usize];
         let ang = m.bell_swing_angle() ;
         self.attorno(camp, cy - 6.0, 1.0 + 0.06 * hb, ang, || {
@@ -848,7 +830,6 @@ impl Renderer {
             ActiveTab::File => self.ripiano(ok, sx, dx, y, m, d),
             ActiveTab::Appunti => self.appunti(ok, sx, dx, y, m, d),
             ActiveTab::Agenti => self.agenti(ok, sx, dx, y, m, d),
-            ActiveTab::Impostazioni => self.impostazioni(ok, sx, dx, y, m),
         }
     }
 
@@ -915,7 +896,7 @@ impl Renderer {
         let gx = sx + w + 12.0;
         let lw = (dx - gx - 10.0) * 0.5;
         let mic = m.mic_on.pos.clamp(0.0, 1.0);
-        let [notte, zitto, sveglio] = [8, 9, 10].map(|i| m.interruttori[i].pos.clamp(0.0, 1.0));
+        let [notte, zitto, sveglio] = [0, 1, 2].map(|i| m.interruttori[i].pos.clamp(0.0, 1.0));
         let stato_mic = match (&d.in_uso[0], d.mic.available, d.mic.muted) {
             (_, false, _) => tr("Non c'è"),
             (_, _, true) => tr("Spento"),
@@ -1592,53 +1573,6 @@ impl Renderer {
         }
     }
 
-    /// Impostazioni: due riquadri di interruttori.
-    fn impostazioni(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState) {
-        let w = (dx - sx - 12.0) * 0.5;
-        const ALTA: f32 = 34.0;
-        let voci = [
-            (HitId::ActGlassThemeToggle, tr("Vetro scuro"), "moon"),
-            (HitId::ActStyleToggle, tr("Pillola sospesa"), "drop"),
-            (HitId::ActFullscreenToggle, tr("Solo avvisi nei giochi"), "game-controller"),
-            (HitId::ImpAvvio, tr("Avvio con Windows"), "power!"),
-            (HitId::ImpAvvisi, tr("Attività dal vivo"), "sparkle"),
-            (HitId::ImpT3, "T3 Code", "chat-text"),
-            (HitId::ImpAppunti, tr("Appunti"), "clipboard-text"),
-            (HitId::ImpPartite, tr("Riepilogo partite"), "chart-bar"),
-            (HitId::ImpRisparmio, tr("Risparmio"), "leaf"),
-        ];
-        for i in 0..2 {
-            self.tessera(r(sx + (w + 12.0) * i as f32, y - 2.0, w, 5.0 * ALTA), RAGGIO, 0.0);
-        }
-        for i in 0..10 {
-            let x = sx + (w + 12.0) * (i / 5) as f32;
-            let ry = y - 2.0 + ALTA * (i % 5) as f32;
-            let cy = ry + ALTA * 0.5;
-            if i % 5 > 0 {
-                self.pieno(r(x + 42.0, ry, w - 54.0, 1.0), 0.0, bianco(0.07));
-            }
-            if let Some((id, nome, simbolo)) = voci.get(i).copied() {
-                let manca = id == HitId::ImpT3 && crate::t3::programma().is_none();
-                let v = m.interruttori[i].pos.clamp(0.0, 1.0);
-                self.icona_piena(simbolo, x + 24.0, cy, 16.0, bianco(if manca { T3 } else { 0.55 + 0.40 * v }), 0.4 * v);
-                self.testo(nome, r(x + 42.0, ry, 140.0, ALTA), 12.5, M, Sx, bianco(if manca { T3 } else { T1 }));
-                if manca {
-                    self.testo(tr("non installato"), r(x + w - 112.0, ry, 100.0, ALTA), 11.0, M, Dx, bianco(T3));
-                    continue;
-                }
-                self.interruttore(x + w - 12.0, cy, m.interruttori[i].pos, m.hover[id as usize]);
-                self.zona(ok, r(x, ry, w, ALTA), id);
-            } else {
-                let h = m.hover[HitId::ImpTutte as usize];
-                self.pieno(r(x + 6.0, ry + 3.0, w - 12.0, ALTA - 6.0), 11.0, bianco(0.08 + 0.10 * h));
-                self.icona("sliders-horizontal", x + 24.0, cy, 16.0, bianco(0.95));
-                self.testo(tr("Tutte le impostazioni"), r(x + 42.0, ry, 170.0, ALTA), 12.5, S, Sx, bianco(T1));
-                self.icona("caret-right!", x + w - 22.0, cy, 11.0, bianco(T2 + 0.35 * h));
-                self.zona(ok, r(x, ry, w, ALTA), HitId::ImpTutte);
-            }
-        }
-    }
-
     /// Ripiano: i file lasciati qui, pronti da riprendere.
     fn ripiano(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
         let base = self.alfa;
@@ -1756,7 +1690,7 @@ impl Renderer {
         ].into_iter().enumerate() {
             let x = dx - 11.0 - 32.0 * i as f32;
             let (h, p) = (m.hover[id as usize], m.press[id as usize]);
-            let acceso = if id == HitId::Silenzio { m.interruttori[9].pos.clamp(0.0, 1.0) } else { 0.0 };
+            let acceso = if id == HitId::Silenzio { m.interruttori[1].pos.clamp(0.0, 1.0) } else { 0.0 };
             self.pulsante_tondo(x, y + 5.0, 13.0, h, p, bianco(0.08 + 0.10 * h), |se| {
                 se.cerchio(x, y + 5.0, 13.0, col(ACCENTO, 0.32 * acceso));
                 se.icona(s, x, y + 5.0, 14.0, bianco(T2 + 0.35 * h.max(acceso)));

@@ -80,9 +80,6 @@ pub enum HitId {
     ActSnip,
     ActNightLight,
     ActTaskMgr,
-    ActStyleToggle,
-    ActGlassThemeToggle,
-    ActFullscreenToggle,
     // Media Tab
     MediaPrev,
     MediaPlayPause,
@@ -177,15 +174,8 @@ pub enum HitId {
     // Centro
     Silenzio,
     Sveglio,
-    // Impostazioni
+    // Aprono la finestra delle impostazioni: l'ingranaggio e l'invito nella Home vuota
     Ingranaggio,
-    ImpAvvio,
-    ImpAvvisi,
-    ImpT3,
-    ImpAppunti,
-    ImpPartite,
-    ImpRisparmio,
-    /// Apre la finestra con tutte le impostazioni
     ImpTutte,
     // Durata del timer
     MinutiPiu,
@@ -384,8 +374,8 @@ pub enum Satellite {
     T3,
 }
 
-/// Interruttori della pagina delle impostazioni e tessere del Centro, nell'ordine di `MotionState::interruttori`.
-pub const INTERRUTTORI: usize = 12;
+/// Tessere del Centro che si accendono: luce notturna, silenzio, sveglio.
+pub const INTERRUTTORI: usize = 3;
 
 /// Fa scivolare le tessere al loro posto; quelle nuove saltano fuori una dopo l'altra. Dice se ne è arrivata una.
 fn disponi(tessere: &mut Vec<Tessera>, ids: &[u64], avvio: bool) -> bool {
@@ -463,8 +453,6 @@ pub struct MotionState {
     pub rit_scroll: Spring,
     /// Il ritaglio appena rimesso negli appunti, e da quanto
     pub copiato: Option<(u64, f32)>,
-    /// 1 = è aperta una pagina che non è fra le schede (impostazioni)
-    pub fuori: Spring,
     /// Elenco dei programmi al posto degli anelli
     pub processi: bool,
     pub proc_t: Spring,
@@ -576,7 +564,6 @@ impl MotionState {
             ritagli: Vec::new(),
             rit_scroll: Spring::molla(0.0, 0.36, 0.95).fine(),
             copiato: None,
-            fuori: Spring::molla(0.0, 0.34, 0.9).fine(),
             processi: false,
             proc_t: Spring::molla(0.0, 0.36, 0.95).fine(),
             per_ram: Spring::molla(0.0, 0.30, 0.8).fine(),
@@ -969,15 +956,6 @@ impl MotionState {
         self.play.set_target(if data.media.playing { 1.0 } else { 0.0 });
         self.mic_on.set_target(if data.mic.available && !data.mic.muted { 1.0 } else { 0.0 });
         let sw = [
-            data.config.glass_theme == crate::state::GlassTheme::Smoked,
-            data.config.style == NotchStyle::FloatingPill,
-            data.config.hide_in_fullscreen,
-            data.config.autostart,
-            data.config.avvisi,
-            data.config.t3,
-            data.config.appunti,
-            data.config.partite,
-            data.config.prestazioni == crate::state::Prestazioni::Risparmio,
             data.notturna == Some(true),
             data.silenzio,
             data.sveglio,
@@ -1002,15 +980,12 @@ impl MotionState {
             self.tab_trans_t.snap(0.0);
             self.tab_trans_t.set_target(1.0);
         }
-        if tab != ActiveTab::Impostazioni {
-            self.tab_x.set_target(tab_index(tab));
-        }
+        self.tab_x.set_target(tab_index(tab));
         // A pannello chiuso si cambia pagina senza farlo vedere
         if !expanded && self.expand_t.pos < 0.02 {
             self.tab_trans_t.snap(1.0);
             self.tab_x.snap(self.tab_x.target);
         }
-        self.fuori.set_target(if tab == ActiveTab::Impostazioni { 1.0 } else { 0.0 });
         if !expanded {
             self.processi = false;
         }
@@ -1252,7 +1227,7 @@ impl MotionState {
             m.step(dt);
         }
         for m in self.spie.iter_mut().chain([
-            &mut self.rip_scroll, &mut self.rilascio, &mut self.rit_scroll, &mut self.fuori, &mut self.proc_t, &mut self.per_ram, &mut self.ruota,
+            &mut self.rip_scroll, &mut self.rilascio, &mut self.rit_scroll, &mut self.proc_t, &mut self.per_ram, &mut self.ruota,
         ]) {
             m.step(dt);
         }
@@ -1380,7 +1355,7 @@ impl MotionState {
             || self.tessere.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
             || self.ritagli.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
             || self.copiato.is_some()
-            || [&self.rit_scroll, &self.fuori, &self.proc_t, &self.per_ram, &self.ruota].iter().any(|m| !m.is_at_rest())
+            || [&self.rit_scroll, &self.proc_t, &self.per_ram, &self.ruota].iter().any(|m| !m.is_at_rest())
     }
 
     /// La bolla di T3 gira o pulsa.
@@ -1521,7 +1496,6 @@ pub fn tab_index(tab: ActiveTab) -> f32 {
         ActiveTab::File => 5.0,
         ActiveTab::Appunti => 6.0,
         ActiveTab::Agenti => 7.0,
-        ActiveTab::Impostazioni => 8.0,
     }
 }
 

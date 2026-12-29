@@ -76,7 +76,7 @@ use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTI
 use animation::{HitId, MotionState, TransientHudKind};
 use lingua::tr;
 use renderer::{screen_center_x, Renderer};
-use state::{ActiveTab, AppConfig, BackendCommand, GlassTheme, NotchStyle, Prestazioni, SharedData, TrayMenuEvent};
+use state::{ActiveTab, AppConfig, BackendCommand, Prestazioni, SharedData, TrayMenuEvent};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CAPTURECHANGED: u32 = 0x0215;
@@ -650,9 +650,6 @@ impl UiState {
         if !expanded && self.motion.expand_t.pos < 0.02 {
             // La prossima volta si riparte dalle schede, non da dove si era finiti
             self.notif_panel_open = false;
-            if self.tab == ActiveTab::Impostazioni {
-                self.tab = self.motion.prev_tab;
-            }
             if snapshot.config.schede.casa {
                 self.tab = ActiveTab::Casa;
             }
@@ -1291,23 +1288,7 @@ unsafe fn wnd_proc_inner(
                                     }
                                 }
                                 HitId::RitSvuota => appunti::svuota(&ui.data),
-                                HitId::Ingranaggio => {
-                                    // Il secondo clic torna alla scheda di prima
-                                    ui.tab = if ui.tab == ActiveTab::Impostazioni && !ui.notif_panel_open { ui.motion.prev_tab } else { ActiveTab::Impostazioni };
-                                    ui.notif_panel_open = false;
-                                }
-                                HitId::ImpAvvio => {
-                                    let si = ui.data.lock().map(|g| !g.config.autostart).unwrap_or(true);
-                                    let _ = ui.cmd_tx.send(BackendCommand::Avvio(si));
-                                }
-                                HitId::ImpAvvisi => ui.cambia_config(|c| c.avvisi = !c.avvisi),
-                                HitId::ImpT3 => ui.cambia_config(|c| c.t3 = !c.t3),
-                                HitId::ImpAppunti => ui.cambia_config(|c| c.appunti = !c.appunti),
-                                HitId::ImpPartite => ui.cambia_config(|c| c.partite = !c.partite),
-                                HitId::ImpRisparmio => ui.cambia_config(|c| {
-                                    c.prestazioni = if c.prestazioni == Prestazioni::Risparmio { Prestazioni::Fluida } else { Prestazioni::Risparmio }
-                                }),
-                                HitId::ImpTutte => {
+                                HitId::Ingranaggio | HitId::ImpTutte => {
                                     ui.expanded_hover = false;
                                     let _ = PostMessageW(hwnd, WM_FINESTRA, WPARAM(0), LPARAM(0));
                                 }
@@ -1506,13 +1487,6 @@ unsafe fn wnd_proc_inner(
                                 HitId::TimerAddMin => {
                                     let _ = ui.cmd_tx.send(BackendCommand::TimerAddMinute);
                                 }
-                                HitId::ActGlassThemeToggle => ui.cambia_config(|c| {
-                                    c.glass_theme = if c.glass_theme == GlassTheme::Crystal { GlassTheme::Smoked } else { GlassTheme::Crystal }
-                                }),
-                                HitId::ActStyleToggle => ui.cambia_config(|c| {
-                                    c.style = if c.style == NotchStyle::BezelNotch { NotchStyle::FloatingPill } else { NotchStyle::BezelNotch }
-                                }),
-                                HitId::ActFullscreenToggle => ui.cambia_config(|c| c.hide_in_fullscreen = !c.hide_in_fullscreen),
                                 // Quick Action Tiles
                                 HitId::ActSnip => {
                                     ui.expanded_hover = false;

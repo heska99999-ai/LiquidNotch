@@ -208,7 +208,6 @@ const TESTI: &[(&str, &str)] = &[
     ("Qui trovi le notifiche, divise per app", "Your notifications, grouped by app"),
     ("Cancella", "Clear"),
     ("Riduci", "Less"),
-    ("non installato", "not installed"),
     // Agenti IA
     ("Agenti IA", "AI agents"),
     ("Sessione", "Session"),
@@ -225,15 +224,12 @@ const TESTI: &[(&str, &str)] = &[
     ("Quota quasi finita", "Limit almost reached"),
     ("Quando un agente IA arriva al 90%", "When an AI agent reaches 90%"),
     // Impostazioni rapide
-    ("Vetro scuro", "Dark glass"),
-    ("Pillola sospesa", "Floating pill"),
     ("Solo avvisi nei giochi", "Hide in games"),
     ("Avvio con Windows", "Start with Windows"),
     ("Attività dal vivo", "Live activities"),
     ("Riepilogo partite", "Game recap"),
     ("Si capisce dal titolo del terminale: non tocca le sue impostazioni", "Read from the terminal's title, its settings stay untouched"),
     ("Risparmio", "Power saver"),
-    ("Tutte le impostazioni", "All settings"),
     // Menu
     ("LiquidNotch: tasto destro per le opzioni", "LiquidNotch: right-click for options"),
     ("Mostra LiquidNotch", "Show LiquidNotch"),
