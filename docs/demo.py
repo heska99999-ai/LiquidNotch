@@ -144,8 +144,9 @@ def main():
         enc.stdin.write(frame.tobytes())
     enc.stdin.close()
     enc.wait()
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=25,scale=1120:-2:flags=lanczos", "-c:v", "libwebp_anim", "-lossless", "0",
-                    "-q:v", "58", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
+    # libwebp writes every frame whole: libwebp_anim leaves blocks of old frames behind on a background that moves
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=20,scale=860:-2:flags=lanczos", "-c:v", "libwebp", "-lossless", "0",
+                    "-q:v", "40", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
 
 
 main()
