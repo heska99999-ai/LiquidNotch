@@ -39,7 +39,7 @@ Real glass, too: it bends and blurs what is actually behind it, live.
 
 Windows may say *"Windows protected your PC"*, because the program isn't code-signed. Choose **More info**, then **Run anyway**, or [build it yourself](#build-it-yourself).
 
-**Updates.** When a new version is out the notch tells you. One click on *Update* in *Settings → About* downloads it from the Releases page here, checks it against the SHA-256 GitHub publishes, swaps the file and restarts. Nothing is installed until you click. If the new version can't start, the previous one comes back. (From 1.1.1 or older, update by hand one last time.)
+**Updates.** When a new version is out the notch tells you. One click on *Update* in *Settings → About* downloads it from the Releases page here, checks it against the SHA-256 GitHub publishes, swaps the file and restarts. Nothing is installed until you click. The old version waits until the new one is up and running: if that doesn't happen, it puts itself back. (From 1.1.1 or older, update by hand one last time.)
 
 It's a single file: no installer, no runtime, no admin rights. To remove it, turn off *Start with Windows* in the settings, quit it and delete it, along with `%LOCALAPPDATA%\LiquidNotch`.
 
@@ -82,7 +82,7 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 
 - The hook only tells the notch that a question is open. It never answers for you.
 - Most agents don't say when you've answered, so the notch works it out from the session log. After you approve a command that runs for a while, the light can take about five seconds to go out.
-- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and turns that agent's light off (Antigravity's stays until you answer). For the Codex app it opens that chat. If several are waiting, clicking the bubble opens the rows again.
+- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and the light stays on until you've answered. If the notch has no way to tell, the click turns it off. For the Codex app it opens that chat. If several are waiting, clicking the bubble opens the rows again.
 - Agents running inside WSL can't be connected.
 - Before you delete LiquidNotch, turn the switches off.
 

@@ -689,20 +689,29 @@ pub fn e_di_qui(thread: &str) -> bool {
     thread.starts_with(PREFISSO)
 }
 
-/// Un clic sull'attesa: porta davanti il suo terminale. Vuol dire anche che la si è vista, quindi la luce si spegne.
+/// Ci si accorge da soli di quando ha avuto la risposta? Ce lo dice lui, o il suo diario che riprende a crescere.
+fn si_capisce_da_se(b: &Biglietto) -> bool {
+    matches!(b.agente.as_str(), "opencode" | "kilo") || b.diario.as_ref().is_some_and(|p| p.is_file())
+}
+
+/// Un clic sull'attesa: porta davanti il suo terminale. La luce resta finché non ha la risposta;
+/// se non c'è modo di saperlo vale il clic, altrimenti resterebbe accesa per sempre.
 pub fn vai(thread: &str, data: &SharedData) {
-    // Di Antigravity si sa di sicuro quando ha avuto la risposta: fino ad allora la riga resta, come quelle di T3 Code
     if let Some(pid) = pid_di(thread) {
         return mostra(pid);
     }
     let Some(dir) = cassetta() else { return };
     let trovato = leggi_cassetta(&dir).into_iter().find(|(p, b)| filo(p, b) == thread);
-    if let Ok(mut g) = data.lock() {
-        g.t3.retain(|l| *l.thread != *thread);
+    if !trovato.as_ref().is_some_and(|(_, b)| si_capisce_da_se(b)) {
+        if let Ok(mut g) = data.lock() {
+            g.t3.retain(|l| *l.thread != *thread);
+        }
+        crate::sveglia();
+        if let Some((p, _)) = &trovato {
+            let _ = std::fs::remove_file(p);
+        }
     }
-    crate::sveglia();
-    let Some((p, b)) = trovato else { return };
-    let _ = std::fs::remove_file(p);
+    let Some((_, b)) = trovato else { return };
     match b.chat.filter(|c| c.starts_with("codex://threads/")) {
         Some(c) => {
             if let Some(h) = finestra_di(&Processi::adesso(), b.pid) {
@@ -912,6 +921,16 @@ fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un clic non spegne la luce, se poi ci si accorge della risposta.
+    #[test]
+    fn il_clic_vale_solo_se_non_c_e_altro_modo() {
+        let b = |agente: &str, diario: Option<PathBuf>| Biglietto { agente: agente.into(), cartella: String::new(), diario, pid: 0, nato: 0, inizio: 0, chat: None };
+        let vero = std::env::current_exe().unwrap();
+        assert!(si_capisce_da_se(&b("claude", Some(vero.clone()))) && si_capisce_da_se(&b("codex", Some(vero))));
+        assert!(si_capisce_da_se(&b("opencode", None)) && si_capisce_da_se(&b("kilo", None)));
+        assert!(!si_capisce_da_se(&b("gemini", None)) && !si_capisce_da_se(&b("claude", Some("Z:/non/esiste.jsonl".into()))));
+    }
 
     #[test]
     fn antigravity_dice_nel_titolo_quando_aspetta() {

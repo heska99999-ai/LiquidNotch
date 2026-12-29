@@ -2,13 +2,20 @@
 //! Scaricare e sostituire il programma succede solo con un clic, e se qualcosa va storto resta quello di prima.
 use std::io::Read;
 use std::os::windows::process::CommandExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::mpsc::Sender;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ring::digest::{digest, SHA256};
 use serde_json::Value;
-use windows::Win32::System::Threading::{CREATE_NO_WINDOW, DETACHED_PROCESS};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{
+    CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, CREATE_NO_WINDOW, DETACHED_PROCESS, EVENT_MODIFY_STATE,
+};
 
 use crate::eventi::{annuncia, Tipo};
 use crate::lingua::{tf, tr};
@@ -26,6 +33,13 @@ const TROPPO: usize = 64 << 20;
 const OGNI: Duration = Duration::from_secs(24 * 3600);
 const RIPROVA: Duration = Duration::from_secs(3600);
 
+/// La versione nuova lo accende quando funziona: fino ad allora quella vecchia non se ne va.
+const VIA: PCWSTR = w!("Local\\LiquidNotch_Aggiornato");
+/// Quanto le si lascia per farlo
+const PAZIENZA: u32 = 45_000;
+/// Con questo riparte la versione vecchia; dopo c'è quella che non è partita
+const NON_PARTITA: &str = "--non-partita";
+
 #[derive(Clone, PartialEq, Debug)]
 pub struct Uscita {
     pub versione: String,
@@ -42,7 +56,7 @@ pub enum Guaio {
     Zip,
     /// Nella cartella del programma non si può scrivere
     Cartella,
-    /// Windows non fa partire la versione nuova
+    /// La versione nuova non parte
     Avvio,
 }
 
@@ -91,7 +105,7 @@ fn leggi(v: &Value) -> Option<Uscita> {
     let versione = v.get("tag_name")?.as_str()?.trim_start_matches('v').to_string();
     numeri(&versione)?;
     let f = v.get("assets")?.as_array()?.iter().find(|a| a.get("name").and_then(Value::as_str) == Some(ZIP))?;
-    let zip = f.get("browser_download_url")?.as_str().filter(|u| u.starts_with(FILE))?.to_string();
+    let zip = f.get("browser_download_url")?.as_str().filter(|u| u.starts_with(&origine("LN_FILE", FILE)))?.to_string();
     let impronta = f.get("digest")?.as_str()?.strip_prefix("sha256:").filter(|s| s.len() == 64)?.to_lowercase();
     let peso = f.get("size")?.as_u64().filter(|p| (1..=TROPPO as u64).contains(p))? as usize;
     Some(Uscita { versione, zip, impronta, peso })
@@ -108,8 +122,18 @@ fn chiedi(url: &str) -> Result<ureq::Response, Guaio> {
         .map_err(|_| Guaio::Rete)
 }
 
+/// Il banco può far finta di essere GitHub.
+fn origine(variabile: &str, vera: &str) -> String {
+    #[cfg(feature = "banco")]
+    if let Ok(u) = std::env::var(variabile) {
+        return u;
+    }
+    let _ = variabile;
+    vera.to_string()
+}
+
 fn ultima() -> Result<Uscita, Guaio> {
-    let v: Value = chiedi(ULTIMA)?.into_json().map_err(|_| Guaio::Rete)?;
+    let v: Value = chiedi(&origine("LN_ULTIMA", ULTIMA))?.into_json().map_err(|_| Guaio::Rete)?;
     leggi(&v).ok_or(Guaio::Rete)
 }
 
@@ -135,7 +159,11 @@ fn controlla(data: &SharedData) -> Result<(), ()> {
     scrivi(data, |n| match r {
         Ok(u) => {
             n.uscita = Some(u).filter(|u| piu_nuova(&u.versione, QUESTA));
-            n.stato = if n.uscita.is_some() { Stato::Fermo } else { Stato::Attuale };
+            n.stato = match &n.uscita {
+                Some(u) if non_partita().as_ref() == Some(&u.versione) => Stato::Fallito(Guaio::Avvio),
+                Some(_) => Stato::Fermo,
+                None => Stato::Attuale,
+            };
         }
         Err(g) => n.stato = Stato::Fallito(g),
     });
@@ -266,16 +294,73 @@ fn tutto(data: &SharedData, u: &Uscita) -> Result<(), Guaio> {
     let exe = std::env::current_exe().map_err(|_| Guaio::Cartella)?;
     let zip = scarica(u, |p| scrivi(data, |n| n.stato = Stato::Scarico(p)))?;
     scambia(&exe, &estrai(&zip).ok_or(Guaio::Zip)?)?;
-    // Aspetta da sola che questa sia uscita
-    std::process::Command::new(&exe)
-        .arg("--restart")
-        .creation_flags(CREATE_NO_WINDOW.0 | DETACHED_PROCESS.0)
-        .spawn()
-        .map(|_| crate::esci())
-        .map_err(|_| {
+    let via = unsafe { CreateEventW(None, true, false, VIA) }.map_or(0, |h| h.0 as isize);
+    match avvia_programma(&exe, &[]) {
+        Ok(nuova) => {
+            if let Ok(mut g) = GUARDIA.lock() {
+                *g = Some(Guardia { nuova, via, exe, versione: u.versione.clone() });
+            }
+            crate::esci();
+            Ok(())
+        }
+        Err(_) => {
             annulla(&exe);
-            Guaio::Avvio
-        })
+            Err(Guaio::Avvio)
+        }
+    }
+}
+
+/// Parte e aspetta da solo che questo sia uscito.
+fn avvia_programma(exe: &Path, altro: &[&str]) -> std::io::Result<Child> {
+    Command::new(exe).arg("--restart").args(altro).creation_flags(CREATE_NO_WINDOW.0 | DETACHED_PROCESS.0).spawn()
+}
+
+struct Guardia {
+    nuova: Child,
+    via: isize,
+    exe: PathBuf,
+    versione: String,
+}
+
+static GUARDIA: Mutex<Option<Guardia>> = Mutex::new(None);
+
+/// L'ultima cosa che fa la versione vecchia, con le finestre già chiuse: guarda che la nuova stia in piedi.
+/// Se si chiude o non dà segni di vita rimette a posto il programma di prima e lo fa ripartire.
+pub fn veglia() {
+    let Some(mut g) = GUARDIA.lock().ok().and_then(|mut g| g.take()) else { return };
+    let chi = [HANDLE(g.via as *mut _), HANDLE(g.nuova.as_raw_handle())];
+    if g.via == 0 || unsafe { WaitForMultipleObjects(&chi, false, PAZIENZA) } == WAIT_OBJECT_0 {
+        return;
+    }
+    let _ = g.nuova.kill();
+    let _ = g.nuova.wait();
+    // Il file può restare occupato ancora un attimo
+    for _ in 0..25 {
+        annulla(&g.exe);
+        if !vecchio(&g.exe).exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    let _ = avvia_programma(&g.exe, &[NON_PARTITA, &g.versione]);
+}
+
+/// Alla versione vecchia, se sta aspettando: qui funziona tutto, può andarsene.
+fn da_il_via() {
+    std::thread::sleep(Duration::from_secs(2));
+    if (0..10).any(|_| crate::risponde()) {
+        unsafe {
+            if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, VIA) {
+                let _ = SetEvent(h);
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+}
+
+/// La versione che si è provato a mettere e non è partita.
+fn non_partita() -> Option<String> {
+    std::env::args().skip_while(|a| a != NON_PARTITA).nth(1)
 }
 
 /// "Aggiorna" nelle impostazioni: scarica, sostituisce e riparte.
@@ -295,7 +380,7 @@ pub fn installa(data: SharedData) {
 fn appena_aggiornato(data: &SharedData) {
     let Ok(prima) = std::env::current_exe().map(|e| vecchio(&e)) else { return };
     if prima.exists() {
-        std::thread::sleep(Duration::from_secs(4));
+        std::thread::sleep(Duration::from_secs(2));
         annuncia(data, Tipo::Aggiornato, tf("Aggiornato alla {}", &[&QUESTA]), tr("Clicca per vedere le novità"), "");
         std::thread::sleep(Duration::from_secs(26));
         let _ = std::fs::remove_file(prima);
@@ -304,8 +389,13 @@ fn appena_aggiornato(data: &SharedData) {
 
 pub fn avvia(data: SharedData, cmd: Sender<BackendCommand>) {
     std::thread::spawn(move || {
+        da_il_via();
         appena_aggiornato(&data);
         let mut prossimo = Instant::now() + Duration::from_secs(20);
+        if let Some(v) = non_partita() {
+            prossimo = Instant::now();
+            annuncia(&data, Tipo::Aggiorna, tf("La {} non è partita", &[&v]), tr("È tornata quella di prima"), "");
+        }
         loop {
             std::thread::sleep(Duration::from_secs(10));
             let Ok((acceso, zitto)) = data.lock().map(|g| (g.config.aggiornamenti, g.silenzio)) else { return };

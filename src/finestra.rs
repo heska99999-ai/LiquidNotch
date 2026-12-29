@@ -168,7 +168,7 @@ fn versione(n: &Novita) -> Vec<Riga> {
         (Fallito(Guaio::Rete), Some(v)) => Riga::new("download-simple", tf("La {} non si è scaricata", &[v]), tr("GitHub non risponde: riprova fra un po'"), Ctrl::Bottone(tr("Riprova")), Fai::Aggiorna),
         (Fallito(Guaio::Zip), Some(v)) => Riga::new("download-simple", tf("La {} non si è scaricata", &[v]), tr("Il file è arrivato rovinato e l'ho buttato"), Ctrl::Bottone(tr("Riprova")), Fai::Aggiorna),
         (Fallito(g), Some(v)) => Riga::new("download-simple", tf("La {} non si è installata", &[v]),
-            if g == Guaio::Cartella { tr("Non posso scrivere nella cartella del programma") } else { tr("Windows non la fa partire. È tornata quella di prima") },
+            if g == Guaio::Cartella { tr("Non posso scrivere nella cartella del programma") } else { tr("Non è partita, quindi è tornata quella di prima") },
             Ctrl::Bottone(tr("Scarica a mano")), Fai::Novita),
         (_, Some(v)) => Riga::new("download-simple", tf("È uscita la {}", &[v]), tr("Si scarica e si riavvia da solo. Impostazioni e file restano"), Ctrl::Bottone(tr("Aggiorna")), Fai::Aggiorna),
         (Attuale, None) => Riga::new("check-circle", tr("LiquidNotch è aggiornato"), tr("Hai l'ultima versione"), Ctrl::Bottone(tr("Controlla")), Fai::Controlla),
@@ -449,6 +449,8 @@ struct Fin {
     car: Caratteri,
     rt: Option<ID2D1RenderTarget>,
     pen: Option<ID2D1SolidColorBrush>,
+    /// I loghi già caricati: valgono finché dura `rt`
+    loghi: RefCell<HashMap<*const u8, ID2D1Bitmap>>,
     dpi: f32,
     sez: usize,
     /// Da 0 a 1 mentre la pagina entra
@@ -491,6 +493,7 @@ impl Fin {
             car: Caratteri::new()?,
             rt: None,
             pen: None,
+            loghi: Default::default(),
             dpi: 96.0,
             sez,
             entra: 1.0,
@@ -614,9 +617,15 @@ impl Fin {
             dpiY: 96.0,
         };
         unsafe {
-            if let Ok(b) = self.rt().CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &p) {
+            let mut pronti = self.loghi.borrow_mut();
+            if !pronti.contains_key(&px.as_ptr()) {
+                if let Ok(b) = self.rt().CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &p) {
+                    pronti.insert(px.as_ptr(), b);
+                }
+            }
+            if let Some(b) = pronti.get(&px.as_ptr()) {
                 let q = r(x - lato * 0.5, y - lato * 0.5, lato, lato);
-                self.rt().DrawBitmap(&b, Some(&q), alfa, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                self.rt().DrawBitmap(b, Some(&q), alfa, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
         }
     }
@@ -1189,6 +1198,7 @@ impl Fin {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             self.pen = rt.CreateSolidColorBrush(&bianco(1.0), None).ok();
         }
+        self.loghi.borrow_mut().clear();
         self.rt = Some(rt);
     }
 }
@@ -1225,6 +1235,16 @@ pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, pagina: usize) {
         FINESTRA.store(0, Ordering::Relaxed);
         APERTA.store(false, Ordering::Relaxed);
     });
+}
+
+/// Il programma sta per uscire.
+pub fn chiudi() {
+    let h = FINESTRA.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 unsafe fn esegui(f: Fin) -> windows::core::Result<()> {

@@ -27,7 +27,7 @@ use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{FreeLibrary, FILETIME, HMODULE};
 use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemInformation::{
     GetLocalTime, GlobalMemoryStatusEx, MEMORYSTATUSEX,
@@ -338,14 +338,16 @@ fn read_single_disk(mount: &str) -> Option<DiskInfo> {
     None
 }
 
+/// Di quelli interni, o che si comportano così: non chiavette, CD e cartelle di rete.
+const FISSO: u32 = 3;
+
 fn read_disks() -> Vec<DiskInfo> {
-    let mut disks = Vec::with_capacity(2);
-    for mount in ["C:", "D:"] {
-        if let Some(d) = read_single_disk(mount) {
-            disks.push(d);
-        }
-    }
-    disks
+    let ci_sono = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|i| ci_sono >> i & 1 == 1)
+        .map(|i| format!("{}:", (b'A' + i) as char))
+        .filter(|m| unsafe { GetDriveTypeW(&windows::core::HSTRING::from(format!("{m}\\"))) } == FISSO)
+        .filter_map(|m| read_single_disk(&m))
+        .collect()
 }
 
 /// Reads cumulative (in_octets, out_octets) across active physical hardware NICs via Win32 GetIfTable2.
@@ -1019,6 +1021,8 @@ mod tests {
         assert!(!disks.is_empty());
         assert_eq!(disks[0].mount, "C:");
         assert!(disks[0].total_gb > 50.0);
+        assert!(disks.is_sorted_by(|a, b| a.mount < b.mount) && disks.iter().all(|d| d.free_gb <= d.total_gb));
+        println!("{disks:?}");
 
         let net = read_network_octets();
         assert!(net.is_some());

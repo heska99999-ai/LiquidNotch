@@ -1165,7 +1165,9 @@ impl Renderer {
         if g.available {
             sotto.push(format!("{} W", g.power_w));
         }
-        if let Some(k) = d.disks.first() {
+        // Con più dischi si danno il cambio
+        let giro = crate::t3::adesso() as usize / 4;
+        if let Some(k) = d.disks.get(giro % d.disks.len().max(1)) {
             sotto.push(format!("{} {:.0} GB", k.mount, k.free_gb));
         }
         self.testo(&sotto.join(" · "), D2D_RECT_F { left: x, top: ty + 38.0, right: q.right - 6.0, bottom: ty + 56.0 }, 11.0, M, Sx, bianco(T2));

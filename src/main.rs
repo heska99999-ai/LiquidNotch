@@ -126,6 +126,15 @@ pub fn sveglia() {
     }
 }
 
+/// La finestra del notch risponde ai messaggi, quindi è partito tutto.
+pub fn risponde() -> bool {
+    let h = COMANDI.load(Ordering::Relaxed);
+    h != 0 && unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_NULL};
+        SendMessageTimeoutW(HWND(h as *mut _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, None).0 != 0
+    }
+}
+
 /// Chiude il programma. Da qualsiasi thread.
 pub fn esci() {
     let h = COMANDI.load(Ordering::Relaxed);
@@ -401,6 +410,11 @@ struct UiState {
 
 thread_local! {
     static UI: RefCell<Option<UiState>> = const { RefCell::new(None) };
+}
+
+/// Quello che si sta usando è sullo schermo del notch? Un video a tutto schermo su un altro non gli dà fastidio.
+fn sul_nostro_schermo() -> bool {
+    unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) == MonitorFromWindow(vista(), MONITOR_DEFAULTTOPRIMARY) }
 }
 
 fn is_foreground_fullscreen(self_hwnd: HWND) -> bool {
@@ -1762,6 +1776,7 @@ unsafe fn wnd_proc_inner(
             LRESULT(0)
         }
         WM_ESCI => {
+            finestra::chiudi();
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
@@ -1826,7 +1841,7 @@ unsafe fn wnd_proc_inner(
                                 if bd_avail {
                                     ui.affinity_reset_attempts = 0;
                                 }
-                                let fs = hide_fs_cfg && is_foreground_fullscreen(hwnd);
+                                let fs = hide_fs_cfg && is_foreground_fullscreen(hwnd) && sul_nostro_schermo();
                                 if fs != ui.in_gioco {
                                     ui.in_gioco = fs;
                                     IN_GIOCO.store(fs, Ordering::Relaxed);
@@ -2185,5 +2200,8 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        COMANDI.store(0, Ordering::Relaxed);
     }
+    // Qui il posto è già libero per la versione nuova
+    aggiorna::veglia();
 }
