@@ -1,0 +1,1487 @@
+use std::collections::VecDeque;
+use std::time::Instant;
+
+use crate::eventi::{Evento, Tipo};
+use crate::state::{ActiveTab, AppData, NotchStyle, NotificationItem};
+use crate::theme::{
+    CANVAS_W, COMPACT_IDLE_H, COMPACT_IDLE_W, COMPACT_MEDIA_H,
+    COMPACT_MEDIA_W, EXPANDED_H, EXPANDED_W, HUD_PILL_H, HUD_PILL_W,
+    NOTIF_BANNER_H, NOTIF_BANNER_W,
+};
+
+static PERIODO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+static FERME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn animazioni(si: bool) {
+    FERME.store(!si, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Quanti aggiornamenti saltare per restare attorno ai 60 al secondo, qualunque sia il monitor.
+pub fn passo_risparmio() -> u8 {
+    let p = f32::from_bits(PERIODO.load(std::sync::atomic::Ordering::Relaxed)).max(1.0 / 500.0);
+    ((1.0 / 60.0 / p).round() as u8).saturating_sub(1)
+}
+
+pub fn imposta_periodo(p: f32) {
+    PERIODO.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Il messaggio arriva con un ritardo variabile, ma il fotogramma si vede a passi fissi:
+/// arrotondando ai periodi del monitor il moto resta uniforme.
+fn regolare(dt: f32) -> f32 {
+    let p = f32::from_bits(PERIODO.load(std::sync::atomic::Ordering::Relaxed));
+    if p <= 0.0 { dt } else { (dt / p).round().max(1.0) * p }
+}
+
+/// Lilla, come il resto del desktop, quando non c'è una copertina da cui prendere il colore.
+pub const ACCENTO: [u8; 3] = [184, 160, 255];
+
+#[repr(usize)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HitId {
+    TabControl,
+    TabMedia,
+    TabMonitor,
+    TabTimer,
+    NotifBellToggle,
+    PinToggle,
+    // Control Center Audio, Brightness, Output Devices, Mic & Per-App Mixer
+    CcVolMute,
+    CcVolSlider,
+    CcMixerToggle,
+    CcBrightSlider,
+    CcDevice0,
+    CcDevice1,
+    CcDevice2,
+    CcDeviceCycle,
+    CcMicToggle,
+    CcMicSlider,
+    CcAppMute0,
+    CcAppVol0,
+    CcAppMute1,
+    CcAppVol1,
+    CcAppMute2,
+    CcAppVol2,
+    // Quick Actions & Glass/Utility Toggles
+    ActSnip,
+    ActNightLight,
+    ActTaskMgr,
+    ActStyleToggle,
+    ActGlassThemeToggle,
+    ActFullscreenToggle,
+    // Media Tab
+    MediaPrev,
+    MediaPlayPause,
+    MediaNext,
+    MediaScrubber,
+    VolMuteBtn,
+    VolSlider,
+    // Timer Tab
+    TimerStartPause,
+    TimerReset,
+    TimerPreset5,
+    TimerPreset15,
+    TimerPreset25,
+    TimerAddMin,
+    // Live Notification Popup & Notification Center Feed
+    NotifPopupOpen,
+    NotifPopupDismiss,
+    NotifClearAll,
+    NotifWinCenter,
+    NotifCard0,
+    NotifCard1,
+    NotifCard2,
+    NotifCard3,
+    NotifCard4,
+    NotifDismiss0,
+    NotifDismiss1,
+    NotifDismiss2,
+    NotifDismiss3,
+    NotifDismiss4,
+    PilaChiudi,
+    PilaVia,
+    // Bolla satellite accanto alla pillola
+    Bolla,
+    // Attività dal vivo
+    Avviso,
+    // Ripiano dei file: cinque posti in vista
+    TabFile,
+    Rip0,
+    Rip1,
+    Rip2,
+    Rip3,
+    Rip4,
+    RipVia0,
+    RipVia1,
+    RipVia2,
+    RipVia3,
+    RipVia4,
+    RipTutti,
+    RipSvuota,
+    Citta,
+    // Appunti: quattro posti in vista
+    TabAppunti,
+    Rit0,
+    Rit1,
+    Rit2,
+    Rit3,
+    RitVia0,
+    RitVia1,
+    RitVia2,
+    RitVia3,
+    RitSvuota,
+    TabAgenti,
+    // Prima pagina: le voci scelte e il brano
+    TabCasa,
+    Casa0,
+    Casa1,
+    Casa2,
+    Casa3,
+    CasaBrano,
+    // Agenti IA: un clic tiene quello nella pillola
+    Ag0,
+    Ag1,
+    Ag2,
+    Ag3,
+    Ag4,
+    Ag5,
+    // Programmi che consumano
+    ProcApri,
+    ProcEsci,
+    ProcCpu,
+    ProcRam,
+    ProcVia0,
+    ProcVia1,
+    ProcVia2,
+    ProcVia3,
+    // Centro
+    Silenzio,
+    Sveglio,
+    // Impostazioni
+    Ingranaggio,
+    ImpAvvio,
+    ImpAvvisi,
+    ImpT3,
+    ImpAppunti,
+    ImpPartite,
+    ImpRisparmio,
+    /// Apre la finestra con tutte le impostazioni
+    ImpTutte,
+    // Durata del timer
+    MinutiPiu,
+    MinutiMeno,
+    /// Sempre l'ultimo: serve a contarli
+    Ultimo,
+}
+
+pub const HIT_COUNT: usize = HitId::Ultimo as usize;
+
+/// File in vista senza scorrere.
+pub const POSTI: usize = 5;
+/// Notifiche cliccabili in vista.
+pub const SLOT: usize = 5;
+/// Ritagli in vista senza scorrere.
+pub const RITAGLI: usize = 4;
+
+/// Durate del selettore: di minuto in minuto fino a mezz'ora, poi di cinque in cinque fino a tre ore.
+pub const DURATE: usize = 60;
+pub fn minuti(i: usize) -> u32 {
+    if i < 30 { i as u32 + 1 } else { 30 + 5 * (i as u32 - 29) }
+}
+
+/// La posizione nel selettore più vicina a una durata.
+pub fn posto_durata(secs: u32) -> usize {
+    (0..DURATE).min_by_key(|i| (minuti(*i) * 60).abs_diff(secs)).unwrap_or(0)
+}
+
+impl HitId {
+    pub const RIPIANO: [HitId; POSTI] = [HitId::Rip0, HitId::Rip1, HitId::Rip2, HitId::Rip3, HitId::Rip4];
+    pub const RIPIANO_VIA: [HitId; POSTI] = [HitId::RipVia0, HitId::RipVia1, HitId::RipVia2, HitId::RipVia3, HitId::RipVia4];
+    pub const NOTIFICA: [HitId; SLOT] = [HitId::NotifCard0, HitId::NotifCard1, HitId::NotifCard2, HitId::NotifCard3, HitId::NotifCard4];
+    pub const NOTIFICA_VIA: [HitId; SLOT] = [HitId::NotifDismiss0, HitId::NotifDismiss1, HitId::NotifDismiss2, HitId::NotifDismiss3, HitId::NotifDismiss4];
+    pub const RITAGLIO: [HitId; RITAGLI] = [HitId::Rit0, HitId::Rit1, HitId::Rit2, HitId::Rit3];
+    pub const RITAGLIO_VIA: [HitId; RITAGLI] = [HitId::RitVia0, HitId::RitVia1, HitId::RitVia2, HitId::RitVia3];
+    pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
+    pub const PROC_VIA: [HitId; 4] = [HitId::ProcVia0, HitId::ProcVia1, HitId::ProcVia2, HitId::ProcVia3];
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TransientHudKind {
+    None,
+    Volume,
+    Brightness,
+    Toast,
+    TimerDone,
+    Notification,
+    /// Attività dal vivo: vedi `evento`
+    Evento,
+}
+
+/// Expanding optical glass refraction ripple spawned on click interactions.
+#[derive(Clone, Copy, Debug)]
+pub struct GlassRipple {
+    pub x: f32,
+    pub y: f32,
+    pub t: f32, // 0.0 -> 1.0
+    pub active: bool,
+    pub forza: f32,
+}
+
+impl Default for GlassRipple {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            t: 1.0,
+            active: false,
+            forza: 0.0,
+        }
+    }
+}
+
+/// True 2nd-order damped harmonic oscillator integrated with real delta-time sub-steps.
+#[derive(Clone, Copy, Debug)]
+pub struct Spring {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+    pub stiffness: f32,
+    pub damping: f32,
+    pub eps_pos: f32,
+    pub eps_vel: f32,
+}
+
+impl Spring {
+    pub fn new(initial: f32, stiffness: f32, damping: f32) -> Self {
+        Self {
+            pos: initial,
+            vel: 0.0,
+            target: initial,
+            stiffness,
+            damping,
+            eps_pos: 0.035,
+            eps_vel: 0.14,
+        }
+    }
+
+    pub fn with_precision(mut self, eps_pos: f32, eps_vel: f32) -> Self {
+        self.eps_pos = eps_pos;
+        self.eps_vel = eps_vel;
+        self
+    }
+
+    pub fn set_target(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Molla descritta come su macOS: durata della risposta in secondi e smorzamento (1 = nessun rimbalzo).
+    pub fn regola(&mut self, risposta: f32, smorzamento: f32) {
+        let w = std::f32::consts::TAU / risposta;
+        self.stiffness = w * w;
+        self.damping = 2.0 * smorzamento * w;
+    }
+
+    pub fn molla(initial: f32, risposta: f32, smorzamento: f32) -> Self {
+        let mut s = Self::new(initial, 1.0, 1.0);
+        s.regola(risposta, smorzamento);
+        s
+    }
+
+    pub fn fine(self) -> Self {
+        self.with_precision(0.002, 0.012)
+    }
+
+    pub fn snap(&mut self, val: f32) {
+        self.pos = val;
+        self.target = val;
+        self.vel = 0.0;
+    }
+
+    pub fn impulse(&mut self, dv: f32) {
+        self.vel += dv;
+    }
+
+    pub fn is_at_rest(&self) -> bool {
+        (self.pos - self.target).abs() <= self.eps_pos && self.vel.abs() <= self.eps_vel
+    }
+
+    pub fn step(&mut self, dt: f32) {
+        // Senza animazioni si arriva subito
+        if self.is_at_rest() || FERME.load(std::sync::atomic::Ordering::Relaxed) {
+            self.pos = self.target;
+            self.vel = 0.0;
+            return;
+        }
+        let clamped_dt = dt.clamp(0.0005, 0.050);
+        let steps = ((clamped_dt / 0.0030).ceil() as usize).max(1);
+        let h = clamped_dt / (steps as f32);
+        for _ in 0..steps {
+            let disp = self.pos - self.target;
+            let acc = -self.stiffness * disp - self.damping * self.vel;
+            self.vel += acc * h;
+            self.pos += self.vel * h;
+        }
+        if self.is_at_rest() {
+            self.pos = self.target;
+            self.vel = 0.0;
+        }
+    }
+}
+
+/// Testo le cui cifre scorrono quando cambiano.
+#[derive(Clone, Debug)]
+pub struct Rullo {
+    pub prima: String,
+    pub ora: String,
+    pub t: Spring,
+}
+
+impl Rullo {
+    fn nuovo() -> Self {
+        Self { prima: String::new(), ora: String::new(), t: Spring::molla(1.0, 0.42, 0.78).fine() }
+    }
+
+    fn imposta(&mut self, s: &str) {
+        if s != self.ora {
+            self.prima = std::mem::replace(&mut self.ora, s.to_string());
+            if self.prima.len() == self.ora.len() {
+                self.t.snap(0.0);
+                self.t.set_target(1.0);
+            } else {
+                self.t.snap(1.0);
+            }
+        }
+    }
+}
+
+/// Cosa mostra la bolla satellite.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Satellite {
+    Timer,
+    Notifiche,
+    File,
+    T3,
+}
+
+/// Interruttori della pagina delle impostazioni e tessere del Centro, nell'ordine di `MotionState::interruttori`.
+pub const INTERRUTTORI: usize = 12;
+
+/// Fa scivolare le tessere al loro posto; quelle nuove saltano fuori una dopo l'altra. Dice se ne è arrivata una.
+fn disponi(tessere: &mut Vec<Tessera>, ids: &[u64], avvio: bool) -> bool {
+    tessere.retain(|t| ids.contains(&t.id));
+    let mut nuove = 0;
+    for (i, id) in ids.iter().enumerate() {
+        if let Some(t) = tessere.iter_mut().find(|t| t.id == *id) {
+            t.x.set_target(i as f32);
+            continue;
+        }
+        nuove += 1;
+        let eta = if avvio { 9.0 } else { -0.055 * nuove.min(6) as f32 };
+        tessere.push(Tessera { id: *id, eta, x: Spring::molla(i as f32, 0.38, 0.80).fine() });
+    }
+    nuove > 0
+}
+
+/// Un file sul ripiano o un ritaglio: quando è arrivato e dove sta scivolando.
+pub struct Tessera {
+    pub id: u64,
+    pub eta: f32,
+    pub x: Spring,
+}
+
+pub struct MotionState {
+    /// Bolla che si stacca dalla pillola: 0 = fusa, 1 = separata.
+    pub bolla: Spring,
+    pub satellite: Satellite,
+    /// Comparsa del pannello, indipendente dalla forma: così non resta mai vuoto.
+    pub rivela: Spring,
+    /// La pillola si inclina verso il cursore.
+    pub lean: Spring,
+    pub orologio: Rullo,
+    pub conto: Rullo,
+    /// 0 = play, 1 = pausa
+    pub play: Spring,
+    pub mic_on: Spring,
+    pub interruttori: [Spring; INTERRUTTORI],
+    /// Onda sul bordo a ritmo di musica.
+    pub onda: f32,
+    pub cursore_dentro: bool,
+    /// C'è un gioco a schermo intero: si scende solo per gli avvisi, poi si torna su.
+    pub gioco: bool,
+    /// 0 = al suo posto, 1 = tutto sopra il bordo dello schermo
+    pub su: Spring,
+    pub last_tick: Instant,
+    // Buoyant under-damped liquid silhouette springs (subtle physical stretch & settle!)
+    pub w: Spring,
+    pub h: Spring,
+    pub top_y: Spring,
+    pub ear_r: Spring,
+    pub bottom_r: Spring,
+    pub expand_t: Spring,
+    pub hud_t: Spring,
+    // Liquid mercury active-tab pill + directional tab content transition
+    pub tab_x: Spring,
+    pub active_tab_cached: ActiveTab,
+    pub prev_tab: ActiveTab,
+    pub tab_trans_t: Spring,
+    pub tab_dir: f32,
+    // Smooth panel flips (Notification Center & Per-App Mixer)
+    pub notif_panel_t: Spring,
+    pub notif_scroll: Spring,
+    pub pile: crate::pile::Pile,
+    /// Notifica sotto il mouse
+    pub sopra: Option<u64>,
+    pub tessere: Vec<Tessera>,
+    pub rip_scroll: Spring,
+    pub ritagli: Vec<Tessera>,
+    pub rit_scroll: Spring,
+    /// Il ritaglio appena rimesso negli appunti, e da quanto
+    pub copiato: Option<(u64, f32)>,
+    /// 1 = è aperta una pagina che non è fra le schede (impostazioni)
+    pub fuori: Spring,
+    /// Elenco dei programmi al posto degli anelli
+    pub processi: bool,
+    pub proc_t: Spring,
+    pub per_ram: Spring,
+    /// Selettore dei minuti
+    pub ruota: Spring,
+    /// Qualcuno sta trascinando dei file sopra il notch
+    pub trascina: bool,
+    pub rilascio: Spring,
+    pub mixer_t: Spring,
+    // Value bars + iOS 26 elastic slider swell springs
+    pub vol_bar: Spring,
+    pub bright_bar: Spring,
+    pub mic_bar: Spring,
+    pub vol_swell: Spring,
+    pub bright_swell: Spring,
+    pub mic_swell: Spring,
+    pub mic_peak: f32,
+    pub media_bar: f32,
+    // Live cursor-tracking specular light springs
+    pub cursor_x: Spring,
+    pub cursor_y: Spring,
+    pub cursor_glow: Spring,
+    // Smooth chromatic accent & live backdrop 90ms crossfade
+    pub accent_r: Spring,
+    pub accent_g: Spring,
+    pub accent_b: Spring,
+    pub backdrop_fade: f32,
+    pub last_backdrop_id: u64,
+    // Audio EQ, per-control hover/press, click ripples & notification effects
+    pub eq_bars: [f32; 5],
+    pub hover: [f32; HIT_COUNT],
+    pub press: [f32; HIT_COUNT],
+    pub ripples: [GlassRipple; 4],
+    pub next_ripple_idx: usize,
+    pub phase: f32,
+    pub hud_kind: TransientHudKind,
+    pub hud_remaining: f32,
+    pub hud_total: f32,
+    /// Secondi da quando è comparso l'avviso: guida le animazioni delle icone
+    pub hud_eta: f32,
+    pub evento: Option<Evento>,
+    coda: VecDeque<Evento>,
+    ultimo_evento: u64,
+    /// Messaggi arrivati di fila mentre il banner è aperto
+    pub raffica: u32,
+    /// Spie di microfono e webcam in uso
+    pub spie: [Spring; 2],
+    pub popup_notif: Option<NotificationItem>,
+    pub notif_wave_t: f32, // 0.0 -> 1.0 expanding arrival prism shockwave
+    pub bell_ring_t: f32,  // 0.0 -> 1.0 bell pendulum oscillation
+    pub drop_neck_t: f32,  // 0.0 -> 1.0 Versailles GlassDrop metaball bezel neck release
+    pub prev_expanded: bool,
+    pub last_audio_hud_seq: u64,
+    pub last_bright_hud_seq: u64,
+    pub last_toast_seq: u64,
+    pub last_timer_done_seq: u64,
+    pub last_notif_seq: u64,
+    pub initialized_seqs: bool,
+}
+
+impl MotionState {
+    pub fn new() -> Self {
+        Self {
+            bolla: Spring::molla(0.0, 0.46, 0.68).fine(),
+            satellite: Satellite::Notifiche,
+            rivela: Spring::molla(0.0, 0.5, 1.0).fine(),
+            lean: Spring::molla(0.0, 0.5, 0.7),
+            orologio: Rullo::nuovo(),
+            conto: Rullo::nuovo(),
+            play: Spring::molla(0.0, 0.32, 0.72).fine(),
+            mic_on: Spring::molla(1.0, 0.3, 0.9).fine(),
+            interruttori: [Spring::molla(0.0, 0.32, 0.78).fine(); INTERRUTTORI],
+            onda: 0.0,
+            cursore_dentro: false,
+            gioco: false,
+            su: Spring::molla(0.0, 0.42, 0.84).fine(),
+            last_tick: Instant::now(),
+            // Silky Versailles/Dobra fluid springs (ζ ≈ 0.82 -> buoyant yet crisp settle, seamless mid-flight redirects)
+            w: Spring::new(COMPACT_IDLE_W, 330.0, 29.5),
+            h: Spring::new(COMPACT_IDLE_H, 310.0, 28.5),
+            top_y: Spring::new(0.0, 320.0, 27.5),
+            ear_r: Spring::new(11.5, 320.0, 27.5),
+            bottom_r: Spring::new(16.5, 320.0, 27.5),
+            expand_t: Spring::new(0.0, 295.0, 24.5).with_precision(0.002, 0.01),
+            hud_t: Spring::new(0.0, 380.0, 26.5).with_precision(0.002, 0.01),
+            tab_x: Spring::new(0.0, 420.0, 26.0).with_precision(0.002, 0.01),
+            active_tab_cached: ActiveTab::ControlCenter,
+            prev_tab: ActiveTab::ControlCenter,
+            tab_trans_t: Spring::molla(1.0, 0.52, 1.0).with_precision(0.003, 0.015),
+            tab_dir: 1.0,
+            notif_panel_t: Spring::new(0.0, 360.0, 28.5).with_precision(0.003, 0.015),
+            notif_scroll: Spring::molla(0.0, 0.36, 0.95).with_precision(0.05, 0.3),
+            pile: Default::default(),
+            sopra: None,
+            tessere: Vec::new(),
+            rip_scroll: Spring::molla(0.0, 0.36, 0.95).fine(),
+            ritagli: Vec::new(),
+            rit_scroll: Spring::molla(0.0, 0.36, 0.95).fine(),
+            copiato: None,
+            fuori: Spring::molla(0.0, 0.34, 0.9).fine(),
+            processi: false,
+            proc_t: Spring::molla(0.0, 0.36, 0.95).fine(),
+            per_ram: Spring::molla(0.0, 0.30, 0.8).fine(),
+            ruota: Spring::molla(24.0, 0.34, 0.80).fine(),
+            trascina: false,
+            rilascio: Spring::molla(0.0, 0.30, 0.9).fine(),
+            mixer_t: Spring::new(0.0, 380.0, 29.0).with_precision(0.003, 0.015),
+            vol_bar: Spring::new(0.5, 480.0, 34.0).with_precision(0.001, 0.01),
+            bright_bar: Spring::new(0.85, 480.0, 34.0).with_precision(0.001, 0.01),
+            mic_bar: Spring::new(0.0, 480.0, 34.0).with_precision(0.001, 0.01),
+            vol_swell: Spring::new(0.0, 420.0, 23.0).with_precision(0.003, 0.015),
+            bright_swell: Spring::new(0.0, 420.0, 23.0).with_precision(0.003, 0.015),
+            mic_swell: Spring::new(0.0, 420.0, 23.0).with_precision(0.003, 0.015),
+            mic_peak: 0.0,
+            media_bar: 0.0,
+            cursor_x: Spring::new(CANVAS_W * 0.5, 280.0, 28.0),
+            cursor_y: Spring::new(20.0, 280.0, 28.0),
+            cursor_glow: Spring::new(0.0, 240.0, 26.0).with_precision(0.003, 0.015),
+            accent_r: Spring::new(ACCENTO[0] as f32, 140.0, 22.0),
+            accent_g: Spring::new(ACCENTO[1] as f32, 140.0, 22.0),
+            accent_b: Spring::new(ACCENTO[2] as f32, 140.0, 22.0),
+            backdrop_fade: 1.0,
+            last_backdrop_id: 0,
+            eq_bars: [0.15; 5],
+            hover: [0.0; HIT_COUNT],
+            press: [0.0; HIT_COUNT],
+            ripples: [GlassRipple::default(); 4],
+            next_ripple_idx: 0,
+            phase: 0.0,
+            hud_kind: TransientHudKind::None,
+            hud_remaining: 0.0,
+            hud_total: 1.85,
+            hud_eta: 0.0,
+            evento: None,
+            coda: VecDeque::new(),
+            ultimo_evento: 0,
+            raffica: 1,
+            spie: [Spring::molla(0.0, 0.34, 0.6).fine(); 2],
+            popup_notif: None,
+            notif_wave_t: 1.0,
+            bell_ring_t: 1.0,
+            drop_neck_t: 1.0,
+            prev_expanded: false,
+            last_audio_hud_seq: 0,
+            last_bright_hud_seq: 0,
+            last_toast_seq: 0,
+            last_timer_done_seq: 0,
+            last_notif_seq: 0,
+            initialized_seqs: false,
+        }
+    }
+
+    pub fn reset_clock(&mut self) {
+        self.last_tick = Instant::now();
+    }
+
+    pub fn trigger_hud(&mut self, kind: TransientHudKind, duration_secs: f32) {
+        self.hud_kind = kind;
+        self.hud_remaining = duration_secs;
+        self.hud_total = duration_secs.max(0.2);
+        self.hud_eta = 0.0;
+        self.w.impulse(90.0);
+    }
+
+    fn sincronizza_ripiano(&mut self, data: &AppData, avvio: bool) {
+        let ids: Vec<u64> = data.ripiano.iter().map(|v| v.id).collect();
+        let nuovi = disponi(&mut self.tessere, &ids, avvio);
+        let max = data.ripiano.len().saturating_sub(POSTI) as f32;
+        let dove = if nuovi { 0.0 } else { self.rip_scroll.target.clamp(0.0, max) };
+        self.rip_scroll.set_target(dove);
+        self.rilascio.set_target(if self.trascina { 1.0 } else { 0.0 });
+        let ids: Vec<u64> = data.appunti.iter().map(|v| v.id).collect();
+        if disponi(&mut self.ritagli, &ids, avvio || !self.prev_expanded) {
+            self.rit_scroll.set_target(0.0);
+        }
+        let max = data.appunti.len().saturating_sub(RITAGLI) as f32;
+        self.rit_scroll.set_target(self.rit_scroll.target.clamp(0.0, max));
+    }
+
+    /// Qualcosa di nuovo da valutare mentre si è nascosti dietro a un gioco.
+    pub fn novita(&self, d: &AppData) -> bool {
+        d.notifications.latest_seq != self.last_notif_seq
+            || d.eventi_seq != self.ultimo_evento
+            || d.timer.finished_seq != self.last_timer_done_seq
+            || d.audio.hud_seq != self.last_audio_hud_seq
+            || d.brightness.hud_seq != self.last_bright_hud_seq
+            || d.toast_seq != self.last_toast_seq
+    }
+
+    /// Entra o esce da un gioco: nessun avviso resta a metà.
+    pub fn cambia_gioco(&mut self, gioco: bool) {
+        self.gioco = gioco;
+        self.dismiss_hud();
+        self.coda.clear();
+        self.su.snap(if gioco { 1.0 } else { 0.0 });
+    }
+
+    /// In gioco e senza niente da dire: la finestra si può togliere.
+    pub fn rientrata(&self) -> bool {
+        self.gioco && self.hud_remaining <= 0.0 && self.su.target > 0.5 && self.su.pos > 0.98
+    }
+
+    fn mostra_evento(&mut self, e: Evento, fattore: f32) {
+        // La goccia cade dal bordo solo per le cose che si collegano o arrivano
+        if matches!(e.tipo, Tipo::Audio | Tipo::Controller | Tipo::Disco | Tipo::Scaricato | Tipo::Sblocco | Tipo::T3Finito | Tipo::T3Aspetta | Tipo::Partita | Tipo::Allarme) {
+            self.notif_wave_t = 0.0;
+            self.drop_neck_t = 0.0;
+            self.top_y.impulse(70.0);
+            self.onda_da(CANVAS_W * 0.5, 0.0, 0.6);
+        }
+        let durata = e.tipo.durata() * fattore;
+        self.evento = Some(e);
+        self.trigger_hud(TransientHudKind::Evento, durata);
+    }
+
+    fn accogli_eventi(&mut self, expanded: bool, data: &AppData) {
+        for e in data.eventi.iter().filter(|e| e.id > self.ultimo_evento) {
+            // Vecchio (es. eravamo nascosti dietro a un gioco) o pannello già aperto: non serve più
+            let zitto = data.silenzio && !matches!(e.tipo, Tipo::Allarme | Tipo::MicAcceso | Tipo::MicSpento | Tipo::Maiusc | Tipo::MaiuscVia);
+            if expanded || zitto || (self.gioco && !e.tipo.in_gioco()) || superato(e, data) || e.quando.elapsed().as_secs() >= e.tipo.scade() {
+                continue;
+            }
+            self.coda.retain(|x| x.tipo.gruppo() != e.tipo.gruppo());
+            self.coda.push_back(e.clone());
+        }
+        self.ultimo_evento = self.ultimo_evento.max(data.eventi_seq);
+        while self.coda.len() > 3 {
+            self.coda.pop_front();
+        }
+        if expanded {
+            self.coda.clear();
+            return;
+        }
+        let Some(primo) = self.coda.front() else { return };
+        let libero = self.hud_remaining <= 0.0
+            || match self.hud_kind {
+                TransientHudKind::Notification | TransientHudKind::TimerDone => false,
+                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| e.tipo.gruppo() == primo.tipo.gruppo()),
+                _ => true,
+            };
+        if libero {
+            let e = self.coda.pop_front().unwrap();
+            self.mostra_evento(e, data.config.durata.fattore());
+        }
+    }
+
+    /// Avvisi su cui si può cliccare: il cursore sopra li tiene fermi invece di aprire il pannello.
+    pub fn avviso_cliccabile(&self) -> bool {
+        self.hud_remaining > 0.0
+            && match self.hud_kind {
+                TransientHudKind::Notification => true,
+                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| !e.apri.is_empty()),
+                _ => false,
+            }
+    }
+
+    pub fn dismiss_hud(&mut self) {
+        self.hud_remaining = 0.0;
+        self.hud_kind = TransientHudKind::None;
+    }
+
+    pub fn trigger_press(&mut self, id: HitId, x: f32, y: f32) {
+        self.press[id as usize] = 1.0;
+        self.onda_da(x, y, 1.0);
+    }
+
+    /// Un'onda nel vetro che parte da un punto.
+    pub fn onda_da(&mut self, x: f32, y: f32, forza: f32) {
+        if FERME.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        self.ripples[self.next_ripple_idx] = GlassRipple { x, y, t: 0.0, active: true, forza };
+        self.next_ripple_idx = (self.next_ripple_idx + 1) % self.ripples.len();
+    }
+
+    pub fn set_cursor(&mut self, x: f32, y: f32, inside: bool) {
+        self.cursore_dentro = inside;
+        if inside {
+            self.cursor_x.set_target(x);
+            self.cursor_y.set_target(y);
+            self.cursor_glow.set_target(1.0);
+        } else {
+            self.cursor_glow.set_target(0.0);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn sync_targets(
+        &mut self,
+        expanded: bool,
+        tab: ActiveTab,
+        notif_panel_open: bool,
+        mixer_open: bool,
+        dragging_vol: bool,
+        dragging_bright: bool,
+        dragging_mic: bool,
+        data: &AppData,
+        scrub_override: Option<f32>,
+        vol_override: Option<f32>,
+        bright_override: Option<f32>,
+        mic_override: Option<f32>,
+    ) {
+        let avvio = !self.initialized_seqs;
+        // Track live backdrop frame revision for silky 90ms crossfade
+        let cur_bd_id = data
+            .backdrop
+            .frame
+            .as_ref()
+            .map(|f| f.id)
+            .unwrap_or(0);
+        if cur_bd_id != 0 && cur_bd_id != self.last_backdrop_id {
+            // Da chiusa la zona è minuscola: niente dissolvenza, un fotogramma e basta.
+            if self.last_backdrop_id != 0 && expanded {
+                self.backdrop_fade = 0.0;
+            }
+            self.last_backdrop_id = cur_bd_id;
+        }
+
+        if !self.initialized_seqs {
+            self.last_audio_hud_seq = data.audio.hud_seq;
+            self.last_bright_hud_seq = data.brightness.hud_seq;
+            self.last_toast_seq = data.toast_seq;
+            self.last_timer_done_seq = data.timer.finished_seq;
+            self.last_notif_seq = data.notifications.latest_seq;
+            self.ultimo_evento = data.eventi_seq;
+            self.vol_bar.snap(data.audio.volume.clamp(0.0, 1.0));
+            self.bright_bar.snap(if data.brightness.available {
+                data.brightness.level.clamp(0.0, 1.0)
+            } else {
+                0.85
+            });
+            self.mic_bar.snap(if data.mic.available && !data.mic.muted {
+                data.mic.volume.clamp(0.0, 1.0)
+            } else {
+                0.0
+            });
+            self.initialized_seqs = true;
+        } else {
+            // Real-time Windows Notification arrival!
+            if data.notifications.latest_seq != self.last_notif_seq {
+                self.last_notif_seq = data.notifications.latest_seq;
+                if let Some(newest) = data.notifications.items.first().filter(|n| !data.silenzio && data.config.banner && !(data.config.avvisi && data.config.avvisa.schermate && n.app_id.contains("ScreenSketch"))) {
+                    let di_fila = self.hud_kind == TransientHudKind::Notification
+                        && self.hud_remaining > 0.0
+                        && self.popup_notif.as_ref().is_some_and(|p| p.app_id == newest.app_id);
+                    self.raffica = if di_fila { self.raffica + 1 } else { 1 };
+                    self.popup_notif = Some(newest.clone());
+                    self.notif_wave_t = 0.0;
+                    self.bell_ring_t = 0.0;
+                    self.drop_neck_t = 0.0;
+                    self.w.impulse(160.0);
+                    self.h.impulse(120.0);
+                    self.top_y.impulse(110.0);
+                    self.onda_da(CANVAS_W * 0.5, 0.0, 0.9);
+                    if !expanded {
+                        self.trigger_hud(TransientHudKind::Notification, 5.0 * data.config.durata.fattore());
+                    }
+                }
+            }
+            if data.audio.hud_seq != self.last_audio_hud_seq {
+                self.last_audio_hud_seq = data.audio.hud_seq;
+                if !expanded && !self.gioco && self.hud_kind != TransientHudKind::Notification {
+                    self.trigger_hud(TransientHudKind::Volume, 1.85);
+                }
+            }
+            if data.brightness.hud_seq != self.last_bright_hud_seq {
+                self.last_bright_hud_seq = data.brightness.hud_seq;
+                if !expanded && !self.gioco && self.hud_kind != TransientHudKind::Notification {
+                    self.trigger_hud(TransientHudKind::Brightness, 1.85);
+                }
+            }
+            if data.toast_seq != self.last_toast_seq {
+                self.last_toast_seq = data.toast_seq;
+                if !data.action_toast.is_empty()
+                    && !self.gioco
+                    && !expanded
+                    && self.hud_kind != TransientHudKind::Notification
+                {
+                    self.trigger_hud(TransientHudKind::Toast, 2.1);
+                }
+            }
+            if data.timer.finished_seq != self.last_timer_done_seq {
+                self.last_timer_done_seq = data.timer.finished_seq;
+                self.trigger_hud(TransientHudKind::TimerDone, 3.5);
+            }
+            self.accogli_eventi(expanded, data);
+            // Risposto a T3: l'avviso non serve più
+            if self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| superato(e, data)) {
+                self.dismiss_hud();
+            }
+        }
+
+        self.sincronizza_ripiano(data, avvio);
+
+        if expanded != self.prev_expanded {
+            if expanded {
+                // Elastica in apertura, l'altezza insegue la larghezza
+                self.w.regola(0.38, 0.74);
+                self.h.regola(0.44, 0.70);
+                self.rivela.regola(0.46, 1.0);
+                self.drop_neck_t = 0.0;
+            } else {
+                // Composta in chiusura, come su macOS
+                self.w.regola(0.40, 0.88);
+                self.h.regola(0.34, 0.92);
+                self.rivela.regola(0.24, 1.0);
+            }
+        } else if !expanded && self.expand_t.pos < 0.02 {
+            self.w.regola(0.36, 0.72);
+            self.h.regola(0.36, 0.74);
+        }
+        self.prev_expanded = expanded;
+        self.rivela.set_target(if expanded { 1.0 } else { 0.0 });
+
+        self.orologio.imposta(&data.clock_hhmm);
+        self.ruota.set_target(posto_durata(data.timer.total_secs) as f32);
+        let r = data.timer.remaining_secs;
+        self.conto.imposta(&format!("{:02}:{:02}", r / 60, r % 60));
+        self.play.set_target(if data.media.playing { 1.0 } else { 0.0 });
+        self.mic_on.set_target(if data.mic.available && !data.mic.muted { 1.0 } else { 0.0 });
+        let sw = [
+            data.config.glass_theme == crate::state::GlassTheme::Smoked,
+            data.config.style == NotchStyle::FloatingPill,
+            data.config.hide_in_fullscreen,
+            data.config.autostart,
+            data.config.avvisi,
+            data.config.t3,
+            data.config.appunti,
+            data.config.partite,
+            data.config.prestazioni == crate::state::Prestazioni::Risparmio,
+            data.notturna == Some(true),
+            data.silenzio,
+            data.sveglio,
+        ];
+        for (m, v) in self.interruttori.iter_mut().zip(sw) {
+            m.set_target(if v { 1.0 } else { 0.0 });
+        }
+        if avvio {
+            // Alla partenza tutto è già al suo posto
+            for m in self.interruttori.iter_mut().chain([&mut self.play, &mut self.mic_on, &mut self.ruota]) {
+                m.snap(m.target);
+            }
+        }
+
+        // Smooth directional tab transitions
+        if tab != self.active_tab_cached {
+            let old_idx = tab_index(self.active_tab_cached);
+            let new_idx = tab_index(tab);
+            self.prev_tab = self.active_tab_cached;
+            self.active_tab_cached = tab;
+            self.tab_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };
+            self.tab_trans_t.snap(0.0);
+            self.tab_trans_t.set_target(1.0);
+        }
+        if tab != ActiveTab::Impostazioni {
+            self.tab_x.set_target(tab_index(tab));
+        }
+        // A pannello chiuso si cambia pagina senza farlo vedere
+        if !expanded && self.expand_t.pos < 0.02 {
+            self.tab_trans_t.snap(1.0);
+            self.tab_x.snap(self.tab_x.target);
+        }
+        self.fuori.set_target(if tab == ActiveTab::Impostazioni { 1.0 } else { 0.0 });
+        if !expanded {
+            self.processi = false;
+        }
+        self.proc_t.set_target(if self.processi { 1.0 } else { 0.0 });
+        self.per_ram.set_target(if crate::processi::PER_RAM.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { 0.0 });
+        self.notif_panel_t
+            .set_target(if notif_panel_open { 1.0 } else { 0.0 });
+        self.pile.sincronizza(notif_panel_open && expanded, self.notif_panel_t.pos > 0.01 && self.rivela.pos > 0.02, data);
+        let max = self.pile.scorrimento_massimo();
+        if std::mem::take(&mut self.pile.in_cima) {
+            if let Some(t) = &self.pile.testata {
+                self.notif_scroll.set_target(t.y.target);
+            }
+        }
+        self.notif_scroll.set_target(self.notif_scroll.target.clamp(0.0, max));
+        self.mixer_t.set_target(if mixer_open { 1.0 } else { 0.0 });
+
+        let satellite = quale_satellite(data);
+        let show_hud =
+            !expanded && self.hud_remaining > 0.0 && self.hud_kind != TransientHudKind::None;
+
+        let (tw, th) = if expanded {
+            (EXPANDED_W, EXPANDED_H)
+        } else if show_hud && self.hud_kind == TransientHudKind::Notification {
+            (NOTIF_BANNER_W, NOTIF_BANNER_H)
+        } else if let (true, TransientHudKind::Evento, Some(e)) = (show_hud, self.hud_kind, &self.evento) {
+            e.misura()
+        } else if show_hud {
+            (HUD_PILL_W, HUD_PILL_H)
+        } else {
+            let (w, h) = if data.media.playing && data.config.musica_davanti {
+                // Alle parole serve più posto
+                (COMPACT_MEDIA_W + if crate::parole::adesso(data).is_some() { 84.0 } else { 0.0 }, COMPACT_MEDIA_H)
+            } else {
+                (crate::voci::larga_pillola(data), COMPACT_IDLE_H)
+            };
+            // Si gonfia appena il cursore la tocca, prima di aprirsi
+            if self.cursore_dentro { (w + 12.0, h + 4.0) } else { (w, h) }
+        };
+        let staccata = !expanded && !show_hud && !self.gioco && satellite.is_some();
+        if staccata || self.bolla.pos < 0.05 {
+            self.satellite = satellite.unwrap_or(Satellite::Notifiche);
+        }
+        for (s, u) in self.spie.iter_mut().zip(&data.in_uso) {
+            s.set_target(if u.is_some() { 1.0 } else { 0.0 });
+        }
+        self.bolla.set_target(if staccata { 1.0 } else { 0.0 });
+        self.lean.set_target(if self.cursore_dentro && !expanded {
+            ((self.cursor_x.target - CANVAS_W * 0.5) * 0.035).clamp(-5.0, 5.0)
+        } else {
+            0.0
+        });
+
+        self.w.set_target(tw);
+        self.h.set_target(th);
+        self.expand_t.set_target(if expanded { 1.0 } else { 0.0 });
+        self.hud_t.set_target(if show_hud { 1.0 } else { 0.0 });
+        self.su.set_target(if self.gioco && !show_hud { 1.0 } else { 0.0 });
+
+        let is_notif_hud = show_hud && self.hud_kind == TransientHudKind::Notification;
+        match data.config.style {
+            NotchStyle::BezelNotch => {
+                self.top_y.set_target(0.0);
+                self.ear_r.set_target(if expanded {
+                    16.5
+                } else if is_notif_hud {
+                    14.5
+                } else {
+                    11.5
+                });
+                self.bottom_r.set_target(if expanded {
+                    34.0
+                } else if is_notif_hud {
+                    24.0
+                } else {
+                    15.0
+                });
+            }
+            NotchStyle::FloatingPill => {
+                self.top_y.set_target(7.0);
+                self.ear_r.set_target(0.0);
+                self.bottom_r.set_target(if expanded {
+                    36.0
+                } else if is_notif_hud {
+                    28.0
+                } else {
+                    th * 0.5
+                });
+            }
+        }
+
+        if avvio {
+            for m in [&mut self.w, &mut self.h, &mut self.top_y, &mut self.ear_r, &mut self.bottom_r] {
+                m.snap(m.target);
+            }
+        }
+
+        // Slider value springs + iOS 26 elastic swell springs
+        let target_vol = vol_override.unwrap_or(if data.audio.muted {
+            0.0
+        } else {
+            data.audio.volume.clamp(0.0, 1.0)
+        });
+        self.vol_bar.set_target(target_vol);
+        self.vol_swell
+            .set_target(if dragging_vol { 1.0 } else { 0.0 });
+
+        let target_bright = bright_override.unwrap_or(if data.brightness.available {
+            data.brightness.level.clamp(0.0, 1.0)
+        } else {
+            0.85
+        });
+        self.bright_bar.set_target(target_bright);
+        self.bright_swell
+            .set_target(if dragging_bright { 1.0 } else { 0.0 });
+
+        let target_mic = mic_override.unwrap_or(if data.mic.muted {
+            0.0
+        } else if data.mic.available {
+            data.mic.volume.clamp(0.0, 1.0)
+        } else {
+            0.0
+        });
+        self.mic_bar.set_target(target_mic);
+        self.mic_swell
+            .set_target(if dragging_mic { 1.0 } else { 0.0 });
+
+        if let Some(s) = scrub_override {
+            self.media_bar = s.clamp(0.0, 1.0);
+        } else if data.media.duration_secs > 0.5 {
+            let target_prog = (data.media.position_secs / data.media.duration_secs).clamp(0.0, 1.0);
+            if (target_prog - self.media_bar).abs() > 0.18 {
+                self.media_bar = target_prog;
+            } else {
+                self.media_bar += (target_prog - self.media_bar) * 0.25;
+            }
+        } else {
+            self.media_bar = 0.0;
+        }
+
+        let [ar, ag, ab] = if is_notif_hud {
+            self.popup_notif
+                .as_ref()
+                .map(|n| n.app_accent_rgb)
+                .unwrap_or(ACCENTO)
+        } else if let (true, TransientHudKind::Evento, Some(c)) = (show_hud, self.hud_kind, self.evento.as_ref().and_then(|e| e.tipo.tinta())) {
+            c
+        } else if data.media.has_session {
+            data.media.accent_rgb
+        } else {
+            ACCENTO
+        };
+        self.accent_r.set_target(ar as f32);
+        self.accent_g.set_target(ag as f32);
+        self.accent_b.set_target(ab as f32);
+    }
+
+    pub fn step(&mut self, hovered: Option<HitId>, pause_notif_countdown: bool, data: &AppData) {
+        let now = Instant::now();
+        let dt = regolare(now.duration_since(self.last_tick).as_secs_f32()).clamp(0.001, 0.050);
+        self.last_tick = now;
+        self.step_dt(dt, hovered, pause_notif_countdown, data);
+    }
+
+    pub fn step_dt(
+        &mut self,
+        dt: f32,
+        hovered: Option<HitId>,
+        pause_notif_countdown: bool,
+        data: &AppData,
+    ) {
+        let dt = dt.clamp(0.0005, 0.050);
+        self.phase = (self.phase + dt * 2.6) % (std::f32::consts::TAU * 64.0);
+
+        if self.hud_remaining > 0.0 {
+            let freeze =
+                pause_notif_countdown && self.avviso_cliccabile();
+            self.hud_eta += dt;
+            if !freeze {
+                self.hud_remaining = (self.hud_remaining - dt).max(0.0);
+                if self.hud_remaining == 0.0 {
+                    self.hud_kind = TransientHudKind::None;
+                }
+            }
+        }
+
+        if self.backdrop_fade < 1.0 {
+            self.backdrop_fade = (self.backdrop_fade + dt / 0.050).min(1.0);
+        }
+        if self.notif_wave_t < 1.0 {
+            self.notif_wave_t = (self.notif_wave_t + dt * 1.45).min(1.0);
+        }
+        if self.bell_ring_t < 1.0 {
+            self.bell_ring_t = (self.bell_ring_t + dt * 1.35).min(1.0);
+        }
+        if self.drop_neck_t < 1.0 {
+            self.drop_neck_t = (self.drop_neck_t + dt * 2.05).min(1.0);
+        }
+
+        for r in &mut self.ripples {
+            if r.active {
+                r.t += dt * 1.55;
+                if r.t >= 1.0 {
+                    r.t = 1.0;
+                    r.active = false;
+                }
+            }
+        }
+
+        for m in [
+            &mut self.bolla, &mut self.rivela, &mut self.lean, &mut self.orologio.t, &mut self.conto.t,
+            &mut self.play, &mut self.mic_on,
+        ] {
+            m.step(dt);
+        }
+        for m in self.spie.iter_mut().chain([
+            &mut self.rip_scroll, &mut self.rilascio, &mut self.rit_scroll, &mut self.fuori, &mut self.proc_t, &mut self.per_ram, &mut self.ruota,
+        ]) {
+            m.step(dt);
+        }
+        self.copiato = self.copiato.map(|(i, t)| (i, t + dt)).filter(|c| c.1 < 1.4);
+        for t in self.tessere.iter_mut().chain(&mut self.ritagli) {
+            t.x.step(dt);
+            if t.eta < 0.8 {
+                t.eta += dt;
+            }
+        }
+        for m in &mut self.interruttori {
+            m.step(dt);
+        }
+        let onda = if data.media.playing { 1.0 } else { 0.0 };
+        self.onda += (onda - self.onda) * (dt * 5.0).min(1.0);
+        self.w.step(dt);
+        self.h.step(dt);
+        self.top_y.step(dt);
+        self.su.step(dt);
+        self.ear_r.step(dt);
+        self.bottom_r.step(dt);
+        self.expand_t.step(dt);
+        self.hud_t.step(dt);
+        self.tab_x.step(dt);
+        self.tab_trans_t.step(dt);
+        self.notif_panel_t.step(dt);
+        self.notif_scroll.step(dt);
+        self.pile.passo(dt, self.sopra);
+        self.mixer_t.step(dt);
+        self.vol_bar.step(dt);
+        self.bright_bar.step(dt);
+        self.mic_bar.step(dt);
+        self.vol_swell.step(dt);
+        self.bright_swell.step(dt);
+        self.mic_swell.step(dt);
+        self.cursor_x.step(dt);
+        self.cursor_y.step(dt);
+        self.cursor_glow.step(dt);
+        self.accent_r.step(dt);
+        self.accent_g.step(dt);
+        self.accent_b.step(dt);
+
+        let target_mic_pk = if data.mic.available && !data.mic.muted {
+            data.mic.peak.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let pk_rate = if target_mic_pk > self.mic_peak {
+            20.0
+        } else {
+            8.0
+        };
+        self.mic_peak += (target_mic_pk - self.mic_peak) * (dt * pk_rate).min(1.0);
+
+        let hov_speed = (dt * 16.0).min(1.0);
+        let press_decay = (dt * 10.5).min(1.0);
+        for i in 0..HIT_COUNT {
+            let target_h = if hovered.map(|h| h as usize) == Some(i) {
+                1.0
+            } else {
+                0.0
+            };
+            let diff = target_h - self.hover[i];
+            if diff.abs() < 0.005 {
+                self.hover[i] = target_h;
+            } else {
+                self.hover[i] += diff * hov_speed;
+            }
+
+            if self.press[i] > 0.005 {
+                self.press[i] = (self.press[i] - press_decay).max(0.0);
+            } else {
+                self.press[i] = 0.0;
+            }
+        }
+
+        let playing = data.media.playing;
+        let peak = data.audio.peak;
+        for (i, bar) in self.eq_bars.iter_mut().enumerate() {
+            let band_in = data.audio.bands[i].clamp(0.0, 1.0);
+            let organic = if playing {
+                let wave =
+                    (self.phase * (2.1 + i as f32 * 0.43) + i as f32 * 1.15).sin() * 0.5 + 0.5;
+                0.16 + wave * 0.18
+            } else {
+                0.10
+            };
+            let target = if playing || peak > 0.02 {
+                (band_in * 0.88 + peak * 0.18).max(organic).clamp(0.10, 1.0)
+            } else {
+                0.10
+            };
+            let rate = if target > *bar { 22.0 } else { 8.5 };
+            *bar += (target - *bar) * (dt * rate).min(1.0);
+        }
+    }
+
+    pub fn current_accent(&self) -> [u8; 3] {
+        [
+            self.accent_r.pos.round().clamp(0.0, 255.0) as u8,
+            self.accent_g.pos.round().clamp(0.0, 255.0) as u8,
+            self.accent_b.pos.round().clamp(0.0, 255.0) as u8,
+        ]
+    }
+
+    pub fn bell_swing_angle(&self) -> f32 {
+        if self.bell_ring_t >= 1.0 {
+            0.0
+        } else {
+            let decay = (1.0 - self.bell_ring_t).powi(2);
+            (self.bell_ring_t * 24.0).sin() * 0.55 * decay
+        }
+    }
+
+    fn forme_in_moto(&self) -> bool {
+        [&self.bolla, &self.rivela, &self.lean, &self.orologio.t, &self.conto.t, &self.play, &self.mic_on]
+            .iter()
+            .any(|m| !m.is_at_rest())
+            || self.interruttori.iter().chain(&self.spie).any(|m| !m.is_at_rest())
+            || !self.rip_scroll.is_at_rest()
+            || self.trascina
+            || !self.rilascio.is_at_rest()
+            || self.tessere.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
+            || self.ritagli.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
+            || self.copiato.is_some()
+            || [&self.rit_scroll, &self.fuori, &self.proc_t, &self.per_ram, &self.ruota].iter().any(|m| !m.is_at_rest())
+    }
+
+    /// La bolla di T3 gira o pulsa.
+    fn bolla_viva(&self) -> bool {
+        self.satellite == Satellite::T3 && self.bolla.target > 0.5
+    }
+
+    /// Quanti aggiornamenti del monitor si possono saltare. Se si muovono solo barre della musica, conto alla
+    /// rovescia o microfono ne basta uno su tre; per la sola bolla di T3, che gira per ore, uno su dodici.
+    pub fn da_saltare(&self, data: &AppData) -> u8 {
+        if !self.solo_ambiente(data) {
+            0
+        } else if data.media.playing || data.timer.running || data.audio.peak > 0.025 || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03) {
+            2
+        } else {
+            11
+        }
+    }
+
+    fn solo_ambiente(&self, data: &AppData) -> bool {
+        let mut fermo = data.clone();
+        fermo.media.playing = false;
+        fermo.timer.running = false;
+        fermo.audio.peak = 0.0;
+        fermo.mic.peak = 0.0;
+        self.hud_remaining <= 0.0 && !self.si_muove(&fermo)
+    }
+
+    pub fn is_animating(&self, data: &AppData) -> bool {
+        self.bolla_viva() || self.si_muove(data)
+    }
+
+    fn si_muove(&self, data: &AppData) -> bool {
+        if data.media.playing
+            || data.timer.running
+            || data.audio.peak > 0.025
+            || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03)
+            || self.hud_remaining > 0.0
+            || self.backdrop_fade < 0.999
+            || self.notif_wave_t < 0.999
+            || self.bell_ring_t < 0.999
+            || self.drop_neck_t < 0.999
+            || self.ripples.iter().any(|r| r.active)
+        {
+            return true;
+        }
+        if self.forme_in_moto()
+            || !self.w.is_at_rest()
+            || !self.h.is_at_rest()
+            || !self.top_y.is_at_rest()
+            || !self.su.is_at_rest()
+            || !self.ear_r.is_at_rest()
+            || !self.bottom_r.is_at_rest()
+            || !self.expand_t.is_at_rest()
+            || !self.hud_t.is_at_rest()
+            || !self.tab_x.is_at_rest()
+            || !self.tab_trans_t.is_at_rest()
+            || !self.notif_panel_t.is_at_rest()
+            || !self.notif_scroll.is_at_rest()
+            || !self.pile.ferme()
+            || !self.mixer_t.is_at_rest()
+            || !self.vol_bar.is_at_rest()
+            || !self.bright_bar.is_at_rest()
+            || !self.mic_bar.is_at_rest()
+            || !self.vol_swell.is_at_rest()
+            || !self.bright_swell.is_at_rest()
+            || !self.mic_swell.is_at_rest()
+            || !self.cursor_x.is_at_rest()
+            || !self.cursor_y.is_at_rest()
+            || !self.cursor_glow.is_at_rest()
+        {
+            return true;
+        }
+        for i in 0..HIT_COUNT {
+            if (self.hover[i] > 0.005 && self.hover[i] < 0.995) || self.press[i] > 0.005 {
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Cosa merita la bolla: prima quello che scorre o che chiede qualcosa, poi il resto.
+fn quale_satellite(d: &AppData) -> Option<Satellite> {
+    let b = d.config.bolla;
+    if b.timer && d.timer.running {
+        Some(Satellite::Timer)
+    } else if b.t3 && d.t3.iter().any(|l| l.aspetta) {
+        Some(Satellite::T3)
+    } else if b.notifiche && d.notifications.unread_count > 0 {
+        Some(Satellite::Notifiche)
+    } else if b.t3 && !d.t3.is_empty() {
+        Some(Satellite::T3)
+    } else {
+        (b.ripiano && !d.ripiano.is_empty()).then_some(Satellite::File)
+    }
+}
+
+/// T3 aspettava una risposta e l'ha già avuta.
+fn superato(e: &Evento, d: &AppData) -> bool {
+    e.tipo == Tipo::T3Aspetta && !d.t3.iter().any(|l| l.aspetta && *l.titolo == *e.titolo)
+}
+
+#[inline]
+pub fn tab_index(tab: ActiveTab) -> f32 {
+    match tab {
+        ActiveTab::Casa => 0.0,
+        ActiveTab::ControlCenter => 1.0,
+        ActiveTab::Media => 2.0,
+        ActiveTab::Monitor => 3.0,
+        ActiveTab::Timer => 4.0,
+        ActiveTab::File => 5.0,
+        ActiveTab::Appunti => 6.0,
+        ActiveTab::Agenti => 7.0,
+        ActiveTab::Impostazioni => 8.0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buoyant_spring_overshoots_and_converges() {
+        let mut s = Spring::new(246.0, 345.0, 22.8);
+        s.set_target(552.0);
+        let mut max_pos = 246.0_f32;
+        for _ in 0..140 {
+            s.step(1.0 / 120.0);
+            max_pos = max_pos.max(s.pos);
+        }
+        // Under-damped liquid spring exhibits gentle elastic overshoot before settling cleanly
+        assert!(max_pos > 553.0);
+        assert!(s.is_at_rest());
+        assert!((s.pos - 552.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn selettore_dei_minuti() {
+        assert_eq!([0, 29, 30, DURATE - 1].map(minuti), [1, 30, 35, 180]);
+        assert!((0..DURATE).all(|i| posto_durata(minuti(i) * 60) == i));
+        assert_eq!(minuti(posto_durata(37 * 60)), 35);
+    }
+
+    #[test]
+    fn in_gioco_scende_solo_per_gli_avvisi() {
+        use crate::eventi::Evento;
+        let passo = |m: &mut MotionState, d: &AppData, n: usize| {
+            for _ in 0..n {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let evento = |d: &mut AppData, tipo| {
+            d.eventi_seq += 1;
+            d.eventi = vec![Evento { id: d.eventi_seq, tipo, titolo: "a".into(), sotto: String::new(), apri: String::new(), quando: Instant::now(), mini: None }];
+        };
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        passo(&mut m, &d, 10);
+        m.cambia_gioco(true);
+        passo(&mut m, &d, 10);
+        assert!(m.rientrata() && !m.novita(&d));
+        // Volume e cambio brano non disturbano
+        d.audio.hud_seq += 1;
+        evento(&mut d, Tipo::Brano);
+        assert!(m.novita(&d));
+        passo(&mut m, &d, 10);
+        assert!(m.rientrata() && !m.novita(&d));
+        // T3 che ha finito sì, e poi si torna su da soli
+        evento(&mut d, Tipo::T3Finito);
+        passo(&mut m, &d, 120);
+        assert!(!m.rientrata() && m.su.pos < 0.05);
+        passo(&mut m, &d, 120 * 8);
+        assert!(m.rientrata());
+        // Finito il gioco è già al suo posto
+        m.cambia_gioco(false);
+        assert!(m.su.pos == 0.0 && !m.rientrata());
+    }
+
+    #[test]
+    fn la_bolla_sceglie_cosa_mostrare() {
+        let mut d = AppData::default();
+        assert_eq!(quale_satellite(&d), None);
+        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "Prova".into(), inizio: 0, aspetta: false }];
+        assert_eq!(quale_satellite(&d), Some(Satellite::T3));
+        d.notifications.unread_count = 1;
+        assert_eq!(quale_satellite(&d), Some(Satellite::Notifiche));
+        d.t3[0].aspetta = true;
+        assert_eq!(quale_satellite(&d), Some(Satellite::T3));
+        let mut m = MotionState::new();
+        for _ in 0..400 {
+            m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, &d, None, None, None, None);
+            m.step_dt(1.0 / 120.0, None, false, &d);
+        }
+        assert!(m.is_animating(&d), "la bolla gira");
+        assert_eq!(m.da_saltare(&d), 11);
+    }
+
+    #[test]
+    fn motion_state_settles_at_idle() {
+        let mut m = MotionState::new();
+        let data = AppData::default();
+        m.sync_targets(
+            false,
+            ActiveTab::ControlCenter,
+            false,
+            false,
+            false,
+            false,
+            false,
+            &data,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(!m.is_animating(&data));
+        m.sync_targets(
+            true,
+            ActiveTab::Monitor,
+            false,
+            false,
+            false,
+            false,
+            false,
+            &data,
+            None,
+            None,
+            None,
+            None,
+        );
+        assert!(m.is_animating(&data));
+        for _ in 0..150 {
+            m.step_dt(1.0 / 120.0, None, false, &data);
+        }
+        assert!(!m.is_animating(&data));
+    }
+}

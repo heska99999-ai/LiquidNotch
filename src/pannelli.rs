@@ -1,0 +1,1820 @@
+//! Contenuti del notch: lastre di vetro, simboli a tratto sottile, una sola tinta d'accento.
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::ID2D1GeometrySink;
+
+use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RITAGLI};
+use crate::appunti::Cosa;
+use crate::caratteri::Lato::{self, *};
+use crate::eventi::Tipo;
+use crate::lingua::{decimale, gradi, tf, tr};
+use crate::processi::Fase;
+use crate::renderer::{pt, r, Renderer};
+use crate::state::{ActiveTab, AppData};
+use crate::theme::*;
+use crate::voci::Pezzo;
+
+const N: i32 = 450; // normale
+pub(crate) const M: i32 = 550; // medio
+pub(crate) const S: i32 = 650; // semigrassetto
+
+pub(crate) const T1: f32 = 0.97;
+pub(crate) const T2: f32 = 0.62;
+pub(crate) const T3: f32 = 0.38;
+
+/// Angoli delle lastre.
+const RAGGIO: f32 = 16.0;
+
+/// Da 0 a 1 con un rimbalzo, per le icone che saltano fuori.
+fn balzo(t: f32) -> f32 {
+    if t <= 0.0 { 0.0 } else { 1.0 - (-9.5 * t).exp() * (15.0 * t).cos() }
+}
+
+/// Da 0 a 1 in un quarto di secondo, frenando.
+fn entra(t: f32) -> f32 {
+    1.0 - (1.0 - (t / 0.26).clamp(0.0, 1.0)).powi(3)
+}
+
+/// Le tessere entrano una dopo l'altra: da 0 a 1 per la numero `i`.
+pub(crate) fn cascata(m: &MotionState, i: usize) -> f32 {
+    let p = m.rivela.pos.min(m.tab_trans_t.pos).clamp(0.0, 1.0);
+    let t = ((p - 0.07 * i as f32) / 0.5).clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Simbolo di riserva quando la shell non ha l'icona di chi notifica.
+fn simbolo_app(nome: &str) -> &'static str {
+    match nome {
+        "Sicurezza di Windows" | "Windows Security" => "shield-check",
+        "Sistema" | "System" | "Windows Update" => "gear-six+",
+        _ => "chat-circle-dots",
+    }
+}
+
+pub(crate) fn gradi_gpu(d: &AppData) -> (String, [u8; 3]) {
+    if d.gpu.available { (format!("{}°", gradi(d.gpu.temp_c)), vivo(colore_temperatura(d.gpu.temp_c))) } else { ("--".into(), [200, 200, 210]) }
+}
+
+/// Senza Afterburner la temperatura non si può leggere: al suo posto il carico.
+pub(crate) fn gradi_cpu(d: &AppData) -> (String, [u8; 3]) {
+    match d.cpu_temp {
+        Some(t) => (format!("{}°", gradi(t)), vivo(colore_cpu(t))),
+        None => (format!("{}%", d.cpu_pct), [235, 235, 245]),
+    }
+}
+
+/// Il nome del file del programma, reso leggibile.
+fn nome_processo(n: &str) -> String {
+    match n.to_lowercase().as_str() {
+        "msedgewebview2" => return "Edge WebView".into(),
+        "msmpeng" => return "Antivirus".into(),
+        "dwm" => return tr("Grafica di Windows").into(),
+        "explorer" => return tr("Esplora risorse").into(),
+        _ => {}
+    }
+    crate::monitors::nome_programma(n)
+}
+
+fn percento(v: f32) -> String {
+    if v < 9.95 { decimale(format!("{v:.1}%")) } else { format!("{v:.0}%") }
+}
+
+fn peso(mb: f32) -> String {
+    if mb >= 1000.0 { decimale(format!("{:.1} GB", mb / 1024.0)) } else { format!("{mb:.0} MB") }
+}
+
+fn mmss(s: f32) -> String {
+    let s = s.max(0.0) as u32;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+fn altoparlante(v: f32, muto: bool) -> &'static str {
+    match v {
+        _ if muto => "speaker-slash",
+        v if v < 0.34 => "speaker-none",
+        v if v < 0.67 => "speaker-low",
+        _ => "speaker-high",
+    }
+}
+
+fn uscita(nome: &str) -> &'static str {
+    let n = nome.to_lowercase();
+    if ["monitor", "odyssey", "tv", "hdmi", "display"].iter().any(|k| n.contains(k)) {
+        "monitor"
+    } else if ["dualsense", "controller", "xbox"].iter().any(|k| n.contains(k)) {
+        "game-controller"
+    } else if ["speaker", "altoparlant", "realtek"].iter().any(|k| n.contains(k)) {
+        "speaker-hifi"
+    } else {
+        "headphones"
+    }
+}
+
+pub(crate) fn meteo(codice: i32, giorno: bool) -> (&'static str, [u8; 3]) {
+    let b = [235, 240, 255];
+    match codice {
+        0 if giorno => ("sun", GIALLO),
+        0 => ("moon-stars", [206, 200, 255]),
+        1 | 2 if giorno => ("cloud-sun", b),
+        1 | 2 => ("cloud-moon", b),
+        45 | 48 => ("cloud-fog", b),
+        51..=57 => ("cloud-rain", b),
+        61..=67 | 80..=82 => ("cloud-rain", b),
+        71..=77 | 85 | 86 => ("cloud-snow", b),
+        95.. => ("cloud-lightning", b),
+        _ => ("cloud", b),
+    }
+}
+
+impl Renderer {
+    // ── Mattoncini ───────────────────────────────────────────────────────────
+
+    pub(crate) fn tessera(&self, q: D2D_RECT_F, raggio: f32, luce: f32) {
+        self.pieno(q, raggio, bianco(0.075 + 0.055 * luce));
+        self.filo_di_luce(q, raggio, 0.62 + 0.38 * luce);
+    }
+
+    /// Cifre che scorrono: si muove solo quella che cambia.
+    #[allow(clippy::too_many_arguments)]
+    fn rullo(&self, t: &Rullo, q: D2D_RECT_F, corpo: f32, peso: i32, lato: Lato, c: D2D1_COLOR_F) {
+        let p = t.t.pos;
+        if p > 0.998 || t.prima.len() != t.ora.len() {
+            self.testo(&t.ora, q, corpo, peso, lato, c);
+            return;
+        }
+        let larghi: Vec<f32> = t.ora.chars().map(|k| self.car.larghezza(&k.to_string(), corpo, peso)).collect();
+        let tot: f32 = larghi.iter().sum();
+        let mut x = match lato {
+            Sx => q.left,
+            Centro => (q.left + q.right - tot) * 0.5,
+            Dx => q.right - tot,
+        };
+        let passo = corpo * 0.95;
+        for ((a, b), w) in t.prima.chars().zip(t.ora.chars()).zip(larghi) {
+            let riq = |dy: f32| D2D_RECT_F { left: x - 6.0, top: q.top + dy, right: x + w + 6.0, bottom: q.bottom + dy };
+            if a == b {
+                self.testo(&b.to_string(), riq(0.0), corpo, peso, Centro, c);
+            } else {
+                let q1 = D2D1_COLOR_F { a: c.a * (1.0 - p * 1.8).clamp(0.0, 1.0), ..c };
+                let q2 = D2D1_COLOR_F { a: c.a * (p * 1.6 - 0.3).clamp(0.0, 1.0), ..c };
+                self.testo(&a.to_string(), riq(-passo * p), corpo, peso, Centro, q1);
+                self.testo(&b.to_string(), riq(passo * (1.0 - p)), corpo, peso, Centro, q2);
+            }
+            x += w;
+        }
+    }
+
+    /// Barre della musica, simmetriche rispetto alla linea centrale.
+    pub(crate) fn barre(&self, dx: f32, cy: f32, alt: f32, m: &MotionState, c: [u8; 3]) {
+        let (w, g) = (2.8, 2.4);
+        for (i, v) in [2usize, 0, 4, 1, 3].into_iter().enumerate() {
+            let h = (m.eq_bars[v].clamp(0.0, 1.0) * alt).max(w);
+            let x = dx - (5 - i) as f32 * (w + g) + g;
+            self.pieno(r(x, cy - h * 0.5, w, h), w * 0.5, col(c, 1.0));
+        }
+    }
+
+    /// Cursore: una lastra di vetro che si riempie di luce, con la presa sul bordo.
+    #[allow(clippy::too_many_arguments)]
+    fn cursore_spesso(&self, q: D2D_RECT_F, v: f32, gonfio: f32, luce: f32, simbolo: &str, testo: &str) {
+        let g = gonfio.clamp(-0.2, 1.2);
+        let q = D2D_RECT_F { left: q.left - 1.5 * g, top: q.top - 1.5 * g, right: q.right + 1.5 * g, bottom: q.bottom + 1.5 * g };
+        let h = q.bottom - q.top;
+        self.tessera(q, RAGGIO.min(h * 0.36), luce);
+        let v = v.clamp(0.0, 1.0);
+        let cy = (q.top + q.bottom) * 0.5;
+        // Il numero sta a destra; quando la presa gli arriva addosso passa dall'altra parte
+        let (mut fine, mut chiaro) = (q.right - 16.0, 1.0);
+        if v > 0.004 {
+            const M: f32 = 4.0;
+            let l = r(q.left + M, q.top + M, h - 2.0 * M + (q.right - q.left - h) * v, h - 2.0 * M);
+            let raggio = RAGGIO.min(h * 0.36) - 3.0;
+            self.pieno(l, raggio, col(ACCENTO, 0.30 + 0.08 * luce));
+            self.filo_di_luce(l, raggio, 0.8);
+            let (pw, ph) = (3.0 + g, (h - 2.0 * M) * (0.44 + 0.12 * luce.max(g)));
+            self.pieno(r(l.right - 7.0 - pw * 0.5, cy - ph * 0.5, pw, ph), pw * 0.5, bianco(0.92));
+            let presa = l.right - 7.0;
+            let t = ((presa - (q.right - 58.0)) / 16.0).clamp(0.0, 1.0);
+            chiaro = (2.0 * t - 1.0).abs();
+            if t > 0.5 {
+                fine = presa - 11.0;
+            }
+        }
+        self.icona(simbolo, q.left + h * 0.5, cy, 13.0 + h * 0.16, bianco(0.96));
+        self.testo(testo, D2D_RECT_F { left: fine - 44.0, right: fine, ..q }, 12.0, S, Dx, bianco(0.88 * chiaro));
+    }
+
+    fn pulsante_tondo(&self, x: f32, y: f32, raggio: f32, hov: f32, pr: f32, fondo: D2D1_COLOR_F, f: impl FnOnce(&Self)) {
+        self.attorno(x, y, 1.0 + 0.055 * hov - 0.10 * pr, 0.0, || {
+            self.cerchio(x, y, raggio, fondo);
+            f(self);
+        });
+    }
+
+    /// Un filo con una goccia: spenta è un anello vuoto, accesa si riempie di luce.
+    fn interruttore(&self, dx: f32, cy: f32, v: f32, luce: f32) {
+        const CORSA: f32 = 18.0;
+        let x0 = dx - 8.0 - CORSA;
+        let a = v.clamp(0.0, 1.0);
+        let x = x0 + CORSA * v.clamp(-0.08, 1.08);
+        self.pieno(r(x0 - 5.0, cy - 2.0, CORSA + 10.0, 4.0), 2.0, bianco(0.16 + 0.08 * luce));
+        self.pieno(r(x0 - 5.0, cy - 2.0, x - x0 + 5.0, 4.0), 2.0, col(ACCENTO, 0.55 * a));
+        // La goccia si allunga mentre corre
+        let st = (a * (1.0 - a) * 4.0) * 5.0;
+        let goccia = |raggio: f32, c: D2D1_COLOR_F| self.pieno(r(x - raggio - st * 0.5, cy - raggio + st * 0.12, 2.0 * raggio + st, 2.0 * raggio - st * 0.24), raggio, c);
+        goccia(11.0 + luce, col(ACCENTO, 0.20 * a));
+        goccia(7.5, bianco(0.62 + 0.38 * a));
+        goccia(5.6 * (1.0 - a), rgba(58, 52, 88, 1.0 - a));
+        goccia(7.5, col(ACCENTO, 0.45 * a));
+    }
+
+    // ── Pillola ──────────────────────────────────────────────────────────────
+
+    pub(crate) fn pillola(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, m: &MotionState, d: &AppData) {
+        let cy = (alto + basso) * 0.5;
+        let voci = crate::voci::in_pillola(&self.car, d);
+        if d.media.playing && d.config.musica_davanti {
+            let lato = (basso - alto - 14.0).clamp(18.0, 34.0);
+            self.disegna_copertina(r(sx + 8.0, cy - lato * 0.5, lato, lato), lato * 0.27, m.current_accent());
+            self.barre(dx - 15.0, cy, 18.0, m, vivo(m.current_accent()));
+            let x = sx + 8.0 + lato + 10.0;
+            // Ora e prime voci restano in vista anche con la musica: quelle che ci stanno
+            const K: f32 = 0.76;
+            let col_dx = dx - 48.0;
+            let mut larghe = Vec::new();
+            let mut tot = 0.0;
+            for p in &voci {
+                let w = crate::voci::larga(&self.car, p, K);
+                let con = tot + w + if larghe.is_empty() { 0.0 } else { 8.0 };
+                if con > 108.0 {
+                    break;
+                }
+                larghe.push(w);
+                tot = con;
+            }
+            if larghe.is_empty() {
+                self.rullo(&m.orologio, r(col_dx - 60.0, cy - 8.5, 60.0, 17.0), 14.0, S, Dx, bianco(T1));
+            } else {
+                self.rullo(&m.orologio, r(col_dx - 60.0, cy - 16.5, 60.0, 17.0), 13.0, S, Dx, bianco(T1));
+                let mut xv = col_dx - tot;
+                for (p, w) in voci.iter().zip(&larghe) {
+                    self.voce(p, xv, cy + 8.0, K);
+                    xv += w + 8.0;
+                }
+            }
+            let wo = self.car.larghezza(&d.clock_hhmm, 13.0, S);
+            self.spie(col_dx - wo - 23.0, cy - 8.0, m);
+            let q = |y: f32, h: f32| D2D_RECT_F { left: x, top: y, right: col_dx - tot.max(wo + if d.in_uso.iter().any(|u| u.is_some()) { 26.0 } else { 0.0 }) - 12.0, bottom: y + h };
+            let titolo = [&d.media.title, &d.media.source_app].into_iter().find(|s| !s.is_empty());
+            let sotto = [&d.media.artist, &d.media.source_app].into_iter().find(|s| !s.is_empty());
+            self.testo(titolo.map_or(tr("In riproduzione"), |s| s), q(cy - 15.5, 16.0), 12.5, S, Sx, bianco(T1));
+            match crate::parole::adesso(d) {
+                Some(p) => self.testo(p, q(cy + 0.5, 14.0), 11.0, M, Sx, col(vivo(m.current_accent()), 0.95)),
+                None => self.testo(sotto.map_or("", |s| s), q(cy + 0.5, 14.0), 11.0, M, Sx, bianco(T2)),
+            }
+            return;
+        }
+        use crate::voci::{larga, MARGINE, STACCO};
+        if voci.is_empty() && !crate::voci::con_barre(d) && d.in_uso.iter().all(|u| u.is_none()) {
+            return self.rullo(&m.orologio, r(sx, alto, dx - sx, basso - alto), 15.0, S, Centro, bianco(T1));
+        }
+        self.rullo(&m.orologio, r(sx + MARGINE, alto, 80.0, basso - alto), 15.0, S, Sx, bianco(T1));
+        let mut x = sx + MARGINE + self.car.larghezza(&d.clock_hhmm, 15.0, S);
+        for (i, p) in voci.iter().enumerate() {
+            x += STACCO;
+            if i == 0 {
+                self.pieno(r(x, cy - 7.5, 1.0, 15.0), 0.5, bianco(0.22));
+                x += STACCO;
+            }
+            self.voce(p, x, cy, 1.0);
+            x += larga(&self.car, p, 1.0);
+        }
+        self.spie(x + 11.0, cy, m);
+        if crate::voci::con_barre(d) {
+            self.barre(dx - 15.0, cy, 15.0, m, vivo(m.current_accent()));
+        }
+    }
+
+    /// Una delle voci in primo piano, un pezzo dopo l'altro.
+    fn voce(&self, pezzi: &[Pezzo], x: f32, cy: f32, k: f32) {
+        let mut x = x;
+        for (i, p) in pezzi.iter().enumerate() {
+            let p = Pezzo { corpo: p.corpo * k, ..p.clone() };
+            x += if i > 0 { p.prima * k } else { 0.0 };
+            let w = p.larghezza(&self.car);
+            match &p.cosa {
+                crate::voci::Cosa::Icona(n) => self.icona(n, x + w * 0.5, cy, p.corpo, col(p.tinta, p.alfa)),
+                // Le sigle piccole poggiano sulla riga dei numeri
+                crate::voci::Cosa::Testo(t) => {
+                    let giu = if p.corpo < 11.0 * k { 0.6 } else { 0.0 };
+                    self.testo(t, r(x, cy - 12.0 + giu, w + 20.0, 24.0), p.corpo, S, Sx, col(p.tinta, p.alfa));
+                }
+                crate::voci::Cosa::Anello(q, sett) => {
+                    for ((raggio, spesso), q) in crate::voci::cerchi(w).into_iter().zip([Some(*q), *sett]) {
+                        let Some(q) = q else { continue };
+                        self.arco(x + w * 0.5, cy, raggio, 1.0, spesso, bianco(0.17));
+                        crate::voci::sfumato(q, 1.0, |da, a, c| self.arco_da(x + w * 0.5, cy, raggio, da, a, spesso, col(c, 1.0)));
+                    }
+                }
+            }
+            x += w;
+        }
+    }
+
+    /// "GPU 52°": sigla piccola e numero grande, colorato secondo il calore. Restituisce dove finisce.
+    fn calore(&self, x: f32, cy: f32, corpo: f32, sigla: &str, (testo, c): (String, [u8; 3])) -> f32 {
+        let p = corpo * 0.70;
+        self.testo(sigla, r(x, cy - 11.4, 60.0, 24.0), p, S, Sx, bianco(T2));
+        let x = x + self.car.larghezza(sigla, p, S) + corpo * 0.28;
+        self.testo(&testo, r(x, cy - 12.0, 60.0, 24.0), corpo, S, Sx, col(c, 1.0));
+        x + self.car.larghezza(&testo, corpo, S)
+    }
+
+    /// Puntini come su macOS: arancione se un'app ascolta il microfono, verde se usa la webcam.
+    fn spie(&self, x: f32, cy: f32, m: &MotionState) {
+        let mut x = x;
+        for (s, c) in m.spie.iter().zip([ARANCIO, VERDE]) {
+            let v = s.pos.max(0.0);
+            if v > 0.01 {
+                self.cerchio(x, cy, 5.6 * v, col(c, 0.22));
+                self.cerchio(x, cy, 3.2 * v, col(c, 1.0));
+                x += 11.0 * v.min(1.0);
+            }
+        }
+    }
+
+    pub(crate) fn satellite(&mut self, x: f32, y: f32, raggio: f32, m: &MotionState, d: &AppData) {
+        match m.satellite {
+            Satellite::Timer => {
+                let q = d.timer.remaining_secs as f32 / d.timer.total_secs.max(1) as f32;
+                self.arco(x, y, raggio - 5.0, 1.0, 2.2, bianco(0.16));
+                self.arco(x, y, raggio - 5.0, q, 2.2, col(ACCENTO, 1.0));
+                let min = d.timer.remaining_secs.div_ceil(60);
+                self.testo(&min.to_string(), r(x - 20.0, y - 10.0, 40.0, 20.0), if min > 99 { 9.0 } else { 11.5 }, S, Centro, bianco(T1));
+            }
+            Satellite::T3 => {
+                let aspetta = d.t3.iter().any(|l| l.aspetta);
+                let c = if aspetta { ARANCIO } else { ACCENTO };
+                if aspetta {
+                    // Respira finché non si risponde
+                    let p = 0.5 + 0.5 * (m.phase * 1.4).sin();
+                    self.cerchio(x, y, raggio - 1.5, col(c, 0.16 + 0.20 * p));
+                    self.arco(x, y, raggio - 3.5, 1.0, 2.6, col(c, 0.65 + 0.35 * p));
+                } else {
+                    self.arco(x, y, raggio - 4.0, 1.0, 2.4, col(c, 0.22));
+                    self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(c, 1.0)));
+                }
+                let l = raggio * 0.98;
+                self.icona_app(&crate::t3::chiave_icona(), r(x - l * 0.5, y - l * 0.5, l, l), c, "chat-text");
+                let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
+                let segno = if aspetta { "?".to_string() } else { d.t3.len().to_string() };
+                if aspetta || d.t3.len() > 1 {
+                    self.cerchio(bx, by, 7.5, col(c, 1.0));
+                    self.testo(&segno, r(bx - 12.0, by - 8.0, 24.0, 16.0), 10.0, 700, Centro, inchiostro(0.95));
+                }
+            }
+            Satellite::File => {
+                self.icona("tray", x, y, raggio * 1.05, bianco(T1));
+                let (bx, by) = (x + raggio * 0.56, y - raggio * 0.50);
+                self.cerchio(bx, by, 7.5, col(ACCENTO, 1.0));
+                self.testo(&d.ripiano.len().to_string(), r(bx - 12.0, by - 8.0, 24.0, 16.0), 9.5, 700, Centro, inchiostro(0.95));
+            }
+            Satellite::Notifiche => {
+                let n = d.notifications.unread_count;
+                if let Some(a) = d.notifications.items.first() {
+                    let l = raggio * 1.24;
+                    self.icona_app(&a.app_id, r(x - l * 0.5, y - l * 0.5, l, l), a.app_accent_rgb, simbolo_app(&a.app_name));
+                } else {
+                    self.attorno(x, y - 5.0, 1.0, m.bell_swing_angle(), || self.icona("bell+", x, y, raggio * 0.9, bianco(T1)));
+                }
+                if n > 1 {
+                    let (bx, by) = (x + raggio * 0.56, y - raggio * 0.50);
+                    self.cerchio(bx, by, 7.5, col(ACCENTO, 1.0));
+                    let t = if n > 9 { "9+".into() } else { n.to_string() };
+                    self.testo(&t, r(bx - 12.0, by - 8.0, 24.0, 16.0), 9.5, 700, Centro, inchiostro(0.95));
+                }
+            }
+        }
+    }
+
+    /// Al posto della pillola mentre il mouse è sulla bolla: di cosa si tratta e cosa succede con un clic.
+    pub(crate) fn sbircia(&self, sx: f32, dx: f32, alto: f32, basso: f32, m: &MotionState, d: &AppData) {
+        let (titolo, dopo) = match m.satellite {
+            Satellite::T3 => {
+                let Some(l) = crate::t3::principale(d) else { return };
+                let t = if d.t3.len() > 1 && !l.aspetta { tf("{} conversazioni al lavoro", &[&d.t3.len()]) } else { l.titolo.to_string() };
+                (t, if l.aspetta { tr("aspetta te").into() } else { crate::t3::durata(crate::t3::adesso() - l.inizio) })
+            }
+            Satellite::Timer => ("Timer".to_string(), format!("{}:{:02}", d.timer.remaining_secs / 60, d.timer.remaining_secs % 60)),
+            Satellite::File => (if d.ripiano.len() == 1 { d.ripiano[0].nome.clone() } else { tf("{} file sul ripiano", &[&d.ripiano.len()]) }, String::new()),
+            Satellite::Notifiche => {
+                let nuove: Vec<_> = d.notifications.items.iter().filter(|n| !n.read).collect();
+                match nuove.as_slice() {
+                    [n] => (format!("{} · {}", n.title, n.body.replace('\n', " ")), String::new()),
+                    // Tutte dalla stessa app: lo dice
+                    [n, ..] if nuove.iter().all(|x| x.app_id == n.app_id) => (tf("{} nuove da {}", &[&nuove.len(), &n.app_name]), String::new()),
+                    _ => (tf("{} notifiche da leggere", &[&nuove.len()]), String::new()),
+                }
+            }
+        };
+        let w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
+        self.testo(&titolo, D2D_RECT_F { left: sx + 17.0, top: alto, right: dx - 16.0 - w, bottom: basso }, 13.0, S, Sx, bianco(T1));
+        self.testo(&dopo, D2D_RECT_F { left: dx - 16.0 - w, top: alto, right: dx - 16.0, bottom: basso }, 12.0, S, Dx, bianco(T2));
+    }
+
+    // ── Avvisi brevi ─────────────────────────────────────────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn avviso(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState, d: &AppData) {
+        let cy = (alto + basso) * 0.5;
+        let h = basso - alto;
+        let livello = |se: &Self, simbolo: &str, v: f32, tinta: [u8; 3], testo: String| {
+            se.icona(simbolo, sx + 24.0, cy, 18.0, bianco(T1));
+            let (x0, x1) = (sx + 44.0, dx - 56.0);
+            se.pieno(r(x0, cy - 4.0, x1 - x0, 8.0), 4.0, bianco(0.18));
+            if v > 0.003 {
+                se.pieno(r(x0, cy - 4.0, 8.0 + (x1 - x0 - 8.0) * v, 8.0), 4.0, col(tinta, 1.0));
+            }
+            se.testo(&testo, r(dx - 62.0, alto, 46.0, h), 12.5, S, Dx, bianco(T1));
+        };
+        match m.hud_kind {
+            TransientHudKind::Notification => {
+                let Some(n) = m.popup_notif.clone() else { return };
+                self.zona(ok, r(sx, alto, dx - sx, h), HitId::NotifPopupOpen);
+                // L'icona salta fuori, poi arriva il testo
+                let t = m.hud_eta;
+                let k = balzo(t - 0.06).max(0.01);
+                self.attorno(sx + 36.0, cy, k, 0.0, || {
+                    self.icona_app(&n.app_id, r(sx + 15.0, cy - 21.0, 42.0, 42.0), n.app_accent_rgb, simbolo_app(&n.app_name));
+                });
+                if m.raffica > 1 {
+                    let k = balzo(t - 0.18);
+                    self.cerchio(sx + 55.0, cy - 18.0, 8.5 * k, col(ACCENTO, 1.0));
+                    if k > 0.6 {
+                        self.testo(&m.raffica.min(99).to_string(), r(sx + 41.0, cy - 26.0, 28.0, 16.0), 10.0, 700, Centro, inchiostro(0.95));
+                    }
+                }
+                let tutto = self.alfa;
+                let e = entra(t - 0.10);
+                self.alfa = tutto * e;
+                let hov = m.hover[HitId::NotifPopupDismiss as usize].max(m.hover[HitId::NotifPopupOpen as usize]);
+                let x = sx + 69.0 + 14.0 * (1.0 - e);
+                let titolo = if n.title.is_empty() { &n.app_name } else { &n.title };
+                self.testo(titolo, D2D_RECT_F { left: x, top: cy - 25.0, right: dx - 62.0, bottom: cy - 7.0 }, 13.5, S, Sx, bianco(T1));
+                let e = entra(t - 0.17);
+                self.alfa = tutto * e;
+                let x = sx + 69.0 + 14.0 * (1.0 - e);
+                let corpo = if n.body.is_empty() { &n.app_name } else { &n.body };
+                self.testo_in(corpo, D2D_RECT_F { left: x, top: cy - 7.0, right: dx - 20.0, bottom: cy + 26.0 }, 12.5, N, Sx, true, bianco(0.74));
+                self.alfa = tutto;
+                let (bx, by) = (dx - 26.0, cy - 16.0);
+                self.testo(&n.time_hhmm, D2D_RECT_F { left: dx - 70.0, top: cy - 25.0, right: dx - 18.0, bottom: cy - 7.0 }, 11.0, M, Dx, bianco(T3 * (1.0 - hov)));
+                self.icona("x-circle", bx, by, 18.0, bianco(0.72 * hov));
+                self.zona(ok, r(bx - 13.0, by - 13.0, 26.0, 26.0), HitId::NotifPopupDismiss);
+            }
+            TransientHudKind::Volume | TransientHudKind::None => {
+                let v = m.vol_bar.pos.clamp(0.0, 1.0);
+                let muto = d.audio.muted || v <= 0.005;
+                let n = if muto { 0 } else { (d.audio.volume * 100.0).round() as i32 };
+                livello(self, altoparlante(v, muto), v, [255, 255, 255], format!("{n}%"));
+            }
+            TransientHudKind::Brightness => {
+                let v = m.bright_bar.pos.clamp(0.0, 1.0);
+                livello(self, "sun", v, [255, 255, 255], format!("{}%", (v * 100.0).round() as i32));
+            }
+            TransientHudKind::Evento => self.evento(sx, dx, alto, basso, ok, m, d),
+            TransientHudKind::Toast => {
+                self.icona("check-circle", sx + 24.0, cy, 18.0, col(VERDE, 1.0));
+                self.testo(&d.action_toast, D2D_RECT_F { left: sx + 42.0, top: alto, right: dx - 18.0, bottom: basso }, 12.5, M, Sx, bianco(T1));
+            }
+            TransientHudKind::TimerDone => {
+                let p = (m.phase * 3.2).sin() * 0.06 + 1.0;
+                self.attorno(sx + 24.0, cy, p, m.bell_swing_angle(), || self.icona("timer", sx + 24.0, cy, 18.0, col(ACCENTO, 1.0)));
+                self.testo(tr("Timer terminato"), D2D_RECT_F { left: sx + 42.0, top: alto, right: dx - 18.0, bottom: basso }, 13.0, S, Sx, bianco(T1));
+            }
+        }
+    }
+
+    /// Attività dal vivo: ogni icona ha il suo piccolo gesto.
+    #[allow(clippy::too_many_arguments)]
+    fn evento(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState, d: &AppData) {
+        let Some(ev) = m.evento.clone() else { return };
+        let (cy, t) = ((alto + basso) * 0.5, m.hud_eta);
+        self.zona(ok, r(sx, alto, dx - sx, basso - alto), HitId::Avviso);
+        let tinta = ev.tipo.tinta().unwrap_or(m.current_accent());
+        let breve = ev.tipo.breve();
+        let raggio = if breve { 11.0 } else { 18.0 };
+        let ix = sx + if breve { 23.0 } else { 29.0 };
+        let salto = balzo(t - 0.05);
+        let tutto = self.alfa;
+
+        let tondo = |se: &Self, simbolo: &str, angolo: f32, dy: f32, k: f32| {
+            // Una lente di vetro appena tinta, con il simbolo nel suo colore
+            let l = raggio * salto.max(0.0);
+            if l > 1.0 {
+                let q = r(ix - l, cy - l, 2.0 * l, 2.0 * l);
+                se.pieno(q, l, col(tinta, 0.20));
+                se.filo_di_luce(q, l, 0.9);
+            }
+            let c = col(vivo(tinta), 1.0);
+            se.attorno(ix, cy, (salto * k).max(0.01), angolo, || se.icona(simbolo, ix, cy + dy, raggio * if breve { 1.2 } else { 1.16 }, c));
+        };
+        // Onde che si allargano dall'icona
+        if matches!(ev.tipo, Tipo::Audio | Tipo::Controller | Tipo::UsaMic | Tipo::UsaCam) {
+            for ritardo in [0.18, 0.46] {
+                let p = ((t - ritardo) / 0.75).clamp(0.0, 1.0);
+                if p > 0.0 && p < 1.0 {
+                    self.arco(ix, cy, raggio + 9.0 * p, 1.0, 1.6, col(tinta, 0.55 * (1.0 - p)));
+                }
+            }
+        }
+        let scossa = |forza: f32| ((t - 0.10).max(0.0) * 30.0).sin() * forza * (-(t - 0.10).max(0.0) * 5.0).exp();
+        match ev.tipo {
+            Tipo::Brano => {
+                // La copertina si gira come una carta
+                let g = 1.0 - (1.0 - ((t - 0.04) / 0.62).clamp(0.0, 1.0)).powi(3);
+                let sx = ((1.0 - g) * std::f32::consts::PI).cos().abs().max(0.02);
+                let l = 38.0 * (0.82 + 0.18 * salto);
+                self.disegna_copertina(r(ix - l * 0.5 * sx, cy - l * 0.5, l * sx, l), l * 0.25 * sx, tinta);
+                self.barre(dx - 18.0, cy, 20.0, m, vivo(tinta));
+            }
+            Tipo::Audio => tondo(self, uscita(&ev.titolo), scossa(0.22), 0.0, 1.0),
+            Tipo::Controller => tondo(self, "game-controller", scossa(0.45), 0.0, 1.0),
+            Tipo::ControllerVia => tondo(self, "game-controller", 0.0, 0.0, 1.0),
+            Tipo::Disco | Tipo::DiscoVia => {
+                // Si infila, oppure sfila verso l'alto
+                let p = 1.0 - entra(t - 0.12);
+                let dy = if ev.tipo == Tipo::Disco { -9.0 * p } else { 5.0 * p };
+                tondo(self, if ev.tipo == Tipo::Disco { "hard-drive" } else { "eject" }, 0.0, dy, 1.0);
+            }
+            Tipo::Scaricato => {
+                // L'anello si chiude, la freccia scende e diventa una spunta
+                let fatto = entra(t - 0.62);
+                self.cerchio(ix, cy, raggio * salto, col(tinta, 0.22));
+                self.arco(ix, cy, raggio - 1.5, ((t - 0.08) / 0.55).clamp(0.0, 1.0), 2.6, col(tinta, 1.0 - fatto));
+                if fatto < 0.99 {
+                    let dy = 2.0 * ((t * 9.0).sin()) + 7.0 * fatto;
+                    self.icona("arrow-down!", ix, cy + dy, raggio * 0.95, bianco(1.0 - fatto));
+                }
+                if fatto > 0.0 {
+                    let k = balzo(t - 0.62);
+                    self.cerchio(ix, cy, raggio * k, col(VERDE, 1.0));
+                    self.attorno(ix, cy, k.max(0.01), 0.0, || self.icona("check!", ix, cy, raggio * 1.05, inchiostro(0.95)));
+                }
+            }
+            Tipo::MicAcceso => tondo(self, "microphone", 0.0, 0.0, 1.0),
+            Tipo::MicSpento => tondo(self, "microphone-slash", scossa(0.5), 0.0, 1.0),
+            Tipo::Maiusc => tondo(self, "arrow-fat-line-up+", 0.0, 4.0 * (1.0 - balzo(t - 0.10)), 1.0),
+            Tipo::MaiuscVia => tondo(self, "arrow-fat-line-up", 0.0, 0.0, 1.0),
+            Tipo::Sblocco => {
+                let aperto = t > 0.42;
+                let k = if aperto { 0.8 + 0.2 * balzo(t - 0.42) } else { 1.0 };
+                tondo(self, if aperto { "lock-open" } else { "lock" }, if aperto { 0.0 } else { scossa(0.25) }, 0.0, k);
+            }
+            Tipo::UsaMic => tondo(self, "microphone", 0.0, 0.0, 1.0),
+            Tipo::UsaCam => tondo(self, "video-camera", 0.0, 0.0, 1.0),
+            Tipo::T3Finito | Tipo::T3Errore | Tipo::T3Aspetta => {
+                let l = 36.0;
+                self.attorno(ix, cy, salto.max(0.01), 0.0, || {
+                    self.icona_app(&crate::t3::chiave_icona(), r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, "chat-text");
+                });
+                let k = balzo(t - 0.34);
+                let (bx, by) = (ix + 13.0, cy + 12.0);
+                let s = match ev.tipo { Tipo::T3Finito => "check!", Tipo::T3Errore => "x!", _ => "question-mark!" };
+                self.cerchio(bx, by, 9.0 * k, col(tinta, 1.0));
+                self.attorno(bx, by, k.max(0.01), 0.0, || self.icona(s, bx, by, 11.0, inchiostro(0.95)));
+            }
+            Tipo::Schermata => match &ev.mini {
+                Some((id, mini)) => {
+                    // L'anteprima si posa, con un lampo che svanisce
+                    let q = r(sx + 10.0, cy - 18.0, 52.0, 36.0);
+                    let cx = sx + 36.0;
+                    self.attorno(cx, cy, (0.7 + 0.3 * salto).max(0.01), 0.0, || {
+                        self.miniatura(*id, mini, q, 10.0);
+                        self.pieno(q, 10.0, bianco((1.0 - t / 0.45).clamp(0.0, 1.0) * 0.85));
+                        self.filo_di_luce(q, 10.0, 1.0);
+                    });
+                }
+                None => tondo(self, "frame-corners", 0.0, 0.0, 1.0),
+            },
+            Tipo::Partita => tondo(self, "game-controller", scossa(0.45), 0.0, 1.0),
+            Tipo::Quota => tondo(self, "robot", scossa(0.3), 0.0, 1.0),
+            Tipo::InCarica => tondo(self, "battery-charging", 0.0, 0.0, 1.0),
+            Tipo::Staccata => tondo(self, "battery-medium", 0.0, 0.0, 1.0),
+            Tipo::Scarica => tondo(self, "battery-low", scossa(0.3), 0.0, 1.0),
+            Tipo::Allarme => tondo(self, "thermometer-hot", scossa(0.3), 0.0, 1.0 + 0.06 * (t * 7.0).sin()),
+        }
+
+        // Testo: scivola dentro una riga dopo l'altra
+        let destra = dx - if ev.tipo == Tipo::Brano { 48.0 } else { 18.0 };
+        let x = if ev.mini.is_some() { sx + 74.0 } else { ix + raggio + if breve { 9.0 } else { 13.0 } };
+        let e = entra(t - 0.09);
+        self.alfa = tutto * e;
+        let riga = |a: f32, b: f32, e: f32| D2D_RECT_F { left: x + 14.0 * (1.0 - e), top: cy + a, right: destra, bottom: cy + b };
+        if breve {
+            self.testo(&ev.titolo, riga(-12.0, 12.0, e), 13.0, S, Sx, bianco(T1));
+        } else {
+            self.testo(&ev.titolo, riga(-18.5, 0.5, e), 13.5, S, Sx, bianco(T1));
+            let e = entra(t - 0.16);
+            self.alfa = tutto * e;
+            let sotto = if ev.tipo == Tipo::Brano && ev.sotto.is_empty() { &d.media.source_app } else { &ev.sotto };
+            self.testo(sotto, riga(0.5, 17.5, e), 12.0, M, Sx, bianco(T2));
+        }
+        self.alfa = tutto;
+    }
+
+    // ── Pannello aperto ──────────────────────────────────────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pannello(
+        &mut self, cx: f32, alto: f32, tab: ActiveTab, notif: bool, mixer: bool,
+        app_vol: Option<(u32, f32)>, m: &MotionState, d: &AppData,
+    ) {
+        let (sx, dx) = (cx - EXPANDED_W * 0.5 + 20.0, cx + EXPANDED_W * 0.5 - 20.0);
+        let cy = alto + 25.0;
+        let nf = m.notif_panel_t.pos.clamp(0.0, 1.0);
+
+        self.rullo(&m.orologio, r(sx, cy - 10.0, 60.0, 20.0), 13.5, S, Sx, bianco(T1));
+        let wo = self.car.larghezza(&d.clock_hhmm, 13.5, S);
+        self.testo(&d.date_short, r(sx + wo + 7.0, cy - 10.0, 90.0, 20.0), 12.0, M, Sx, bianco(T2));
+
+        // Schede: solo simboli, quella attiva si allarga e mostra il nome
+        let voci = [
+            (HitId::TabCasa, "Home", "house-simple"),
+            (HitId::TabControl, tr("Centro"), "sliders-horizontal"),
+            (HitId::TabMedia, "Media", "music-notes"),
+            (HitId::TabMonitor, tr("Sistema"), "gauge"),
+            (HitId::TabTimer, "Timer", "timer"),
+            (HitId::TabFile, tr("Ripiano"), "tray"),
+            (HitId::TabAppunti, tr("Appunti"), "clipboard-text"),
+            (HitId::TabAgenti, tr("Agenti IA"), "robot"),
+        ];
+        const ULTIMA: usize = 7;
+        let pos = m.tab_x.pos;
+        // Con le notifiche o le impostazioni aperte nessuna scheda è accesa
+        let attive = (1.0 - nf.max(m.fuori.pos)).clamp(0.0, 1.0);
+        let peso = |i: usize| (1.0 - (pos - i as f32).abs()).clamp(0.0, 1.0) * attive;
+        let nome_w = |se: &Self, i: usize| se.car.larghezza(voci[i].1, 12.0, S) + 10.0;
+        // Quelle tolte nelle impostazioni non occupano posto, a meno che non siano aperte
+        let c = &d.config;
+        let in_vista = [c.schede.casa, true, c.schede.media, c.schede.sistema, c.schede.timer, c.schede.ripiano, c.appunti, c.schede.agenti && !d.agenti.is_empty()];
+        // Quando sono tante si stringono, per non finire sotto a data e temperature
+        let quante = in_vista.iter().filter(|v| **v).count();
+        let chiusa = match quante {
+            8.. => 23.0,
+            7 => 25.5,
+            _ => 29.0,
+        };
+        let larghi: Vec<f32> = (0..voci.len()).map(|i| chiusa * if in_vista[i] { 1.0 } else { peso(i) } + nome_w(self, i) * peso(i)).collect();
+        let tot: f32 = larghi.iter().sum();
+        let x0 = cx - if quante >= 7 { 10.0 } else { 17.0 } - tot * 0.5;
+        self.pieno(r(x0 - 3.0, cy - 15.0, tot + 6.0, 30.0), 15.0, bianco(0.07));
+        // L'indicatore interpola fra le due schede vicine e si stira con la velocità
+        let i0 = pos.floor().clamp(0.0, ULTIMA as f32) as usize;
+        let i1 = (i0 + 1).min(ULTIMA);
+        let f = (pos - i0 as f32).clamp(-0.15, 1.0);
+        let inizio = |i: usize| x0 + larghi[..i].iter().sum::<f32>();
+        let ix = inizio(i0) + (inizio(i1) - inizio(i0)) * f;
+        let iw = larghi[i0] + (larghi[i1] - larghi[i0]) * f;
+        let st = (m.tab_x.vel.abs() * 1.3).min(12.0);
+        self.pieno(r(ix - st * 0.5, cy - 12.0 + st * 0.10, iw + st, 24.0 - st * 0.20), 12.0, bianco(0.17 * attive));
+        let mut x = x0;
+        for (i, (id, nome, simbolo)) in voci.into_iter().enumerate() {
+            let p = peso(i);
+            if larghi[i] < 20.0 {
+                x += larghi[i];
+                continue;
+            }
+            let hov = m.hover[id as usize];
+            let c = bianco(0.55 + 0.42 * p.max(hov * 0.7));
+            let ix = x + chiusa * 0.5 + p * 1.5;
+            self.attorno(ix, cy, 1.0 + 0.07 * hov - 0.12 * m.press[id as usize], 0.0, || self.icona(simbolo, ix, cy, 15.5, c));
+            if p > 0.05 {
+                let a = ((p - 0.35) / 0.65).clamp(0.0, 1.0);
+                self.testo(nome, r(x + chiusa - 1.0, cy - 12.0, nome_w(self, i) + 6.0, 24.0), 12.0, S, Sx, bianco(T1 * a));
+            }
+            self.zona(true, r(x, cy - 15.0, larghi[i], 30.0), id);
+            x += larghi[i];
+        }
+
+        // Campanella, ingranaggio e puntina
+        let punta = dx - 9.0;
+        let ingr = punta - 30.0;
+        let camp = ingr - 30.0;
+        let x = camp - 21.0 - self.car.larghezza("GPU", 8.4, S) - 3.4 - self.car.larghezza("88°", 12.0, S);
+        self.calore(x, cy - 7.2, 12.0, "GPU", gradi_gpu(d));
+        self.calore(x, cy + 7.2, 12.0, "CPU", gradi_cpu(d));
+        let imp = m.fuori.pos.clamp(0.0, 1.0) * (1.0 - nf);
+        for (x, id, attivo) in [(camp, HitId::NotifBellToggle, nf), (ingr, HitId::Ingranaggio, imp), (punta, HitId::PinToggle, 0.0)] {
+            let hov = m.hover[id as usize];
+            self.cerchio(x, cy, 14.0, bianco(0.17 * attivo + 0.10 * hov * (1.0 - attivo)));
+            self.zona(true, r(x - 15.0, cy - 16.0, 30.0, 32.0), id);
+        }
+        let hi = m.hover[HitId::Ingranaggio as usize];
+        self.attorno(ingr, cy, 1.0 + 0.06 * hi, m.fuori.pos * 1.05, || self.icona(if imp > 0.5 { "gear-six+" } else { "gear-six" }, ingr, cy, 16.5, bianco(0.72 + 0.25 * hi.max(imp))));
+        let hb = m.hover[HitId::NotifBellToggle as usize];
+        let ang = m.bell_swing_angle() ;
+        self.attorno(camp, cy - 6.0, 1.0 + 0.06 * hb, ang, || {
+            self.icona(if d.silenzio { "bell-slash+" } else if nf > 0.5 { "bell+" } else { "bell" }, camp, cy, 16.0, bianco(0.72 + 0.25 * hb.max(nf)));
+        });
+        let non_lette = d.notifications.unread_count;
+        if non_lette > 0 && nf < 0.5 {
+            self.cerchio(camp + 6.5, cy - 7.0, 3.6, col(ACCENTO, 1.0));
+        }
+        let hp = m.hover[HitId::PinToggle as usize];
+        let fissato = d.config.pinned;
+        self.attorno(punta, cy, 1.0 + 0.06 * hp, 0.0, || {
+            let c = if fissato { col(ACCENTO, 1.0) } else { bianco(0.72 + 0.25 * hp) };
+            self.icona(if fissato { "push-pin+" } else { "push-pin" }, punta, cy, 15.5, c);
+        });
+
+        if nf < 0.99 {
+            self.alfa = (1.0 - nf * 2.2).max(0.0);
+            self.scheda(tab, !notif, cx, alto - 8.0 * nf, mixer, app_vol, m, d);
+        }
+        if nf > 0.01 {
+            self.alfa = ((nf - 0.35) / 0.65).max(0.0);
+            self.notifiche(notif, sx, dx, alto + 52.0 + 14.0 * (1.0 - nf), m, d);
+        }
+        self.alfa = 1.0;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scheda(
+        &mut self, t: ActiveTab, ok: bool, cx: f32, alto: f32, mixer: bool,
+        app_vol: Option<(u32, f32)>, m: &MotionState, d: &AppData,
+    ) {
+        let (sx, dx) = (cx - EXPANDED_W * 0.5 + 20.0, cx + EXPANDED_W * 0.5 - 20.0);
+        let y = alto + 52.0;
+        match t {
+            ActiveTab::ControlCenter => {
+                let base = self.alfa;
+                let mx = m.mixer_t.pos.clamp(0.0, 1.0);
+                if mx < 0.99 {
+                    self.alfa = base * (1.0 - mx * 1.6).clamp(0.0, 1.0);
+                    self.centro(ok && !mixer, sx - 14.0 * mx, dx - 14.0 * mx, y, m, d);
+                }
+                if mx > 0.01 {
+                    self.alfa = base * (mx * 1.6 - 0.6).clamp(0.0, 1.0);
+                    self.mixer(ok && mixer, sx + 14.0 * (1.0 - mx), dx + 14.0 * (1.0 - mx), y, app_vol, m, d);
+                }
+                self.alfa = base;
+            }
+            ActiveTab::Casa => self.casa(ok, sx, dx, y, m, d),
+            ActiveTab::Media => self.media(ok, sx, dx, y, m, d),
+            ActiveTab::Monitor => {
+                let base = self.alfa;
+                let p = m.proc_t.pos.clamp(0.0, 1.0);
+                if p < 0.99 {
+                    self.alfa = base * (1.0 - p * 1.6).clamp(0.0, 1.0);
+                    self.sistema(ok && !m.processi, sx - 14.0 * p, dx - 14.0 * p, y, m, d);
+                }
+                if p > 0.01 {
+                    self.alfa = base * (p * 1.6 - 0.6).clamp(0.0, 1.0);
+                    self.processi(ok && m.processi, sx + 14.0 * (1.0 - p), dx + 14.0 * (1.0 - p), y, m, d);
+                }
+                self.alfa = base;
+            }
+            ActiveTab::Timer => self.timer(ok, sx, dx, y, m, d),
+            ActiveTab::File => self.ripiano(ok, sx, dx, y, m, d),
+            ActiveTab::Appunti => self.appunti(ok, sx, dx, y, m, d),
+            ActiveTab::Agenti => self.agenti(ok, sx, dx, y, m, d),
+            ActiveTab::Impostazioni => self.impostazioni(ok, sx, dx, y, m),
+        }
+    }
+
+    /// Come il Centro di Controllo del Mac: a sinistra i cursori, a destra tessere che dicono come stanno le cose.
+    /// Tre righe alte uguali; altezza utile: 166 da y.
+    fn centro(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        const H: f32 = 48.0;
+        const PASSO: f32 = 59.0;
+        let w = 226.0;
+        let hov = |id: HitId| m.hover[id as usize];
+
+        // Audio e schermo
+        let base = self.alfa;
+        self.alfa = base * cascata(m, 0);
+        let q = r(sx, y, w, H);
+        let v = m.vol_bar.pos.clamp(0.0, 1.0);
+        let muto = d.audio.muted || v <= 0.005;
+        let n = if muto { 0 } else { (v * 100.0).round() as i32 };
+        self.cursore_spesso(q, v, m.vol_swell.pos, hov(HitId::CcVolSlider), altoparlante(v, muto), &format!("{n}"));
+        self.zona(ok, q, HitId::CcVolSlider);
+        self.zona(ok, r(sx, y, 42.0, H), HitId::CcVolMute);
+        if ok {
+            self.cc_vol_slider_rect = Some(r(sx + 24.0, y, w - 48.0, H));
+        }
+        self.alfa = base * cascata(m, 2);
+        let q = r(sx, y + PASSO, w, H);
+        let presa = r(sx + 24.0, y + PASSO, w - 48.0, H);
+        if d.config.luminosita {
+            let b = m.bright_bar.pos.clamp(0.0, 1.0);
+            self.cursore_spesso(q, b, m.bright_swell.pos, hov(HitId::CcBrightSlider), if b < 0.5 { "sun-dim" } else { "sun" }, &format!("{}", (b * 100.0).round() as i32));
+            self.zona(ok, q, HitId::CcBrightSlider);
+            if ok {
+                self.cc_bright_slider_rect = Some(presa);
+                self.cc_bright_card_rect = Some(q);
+            }
+        } else {
+            let v = m.mic_bar.pos.clamp(0.0, 1.0);
+            let spento = d.mic.muted || !d.mic.available;
+            self.cursore_spesso(q, v, m.mic_swell.pos, hov(HitId::CcMicSlider), if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (v * 100.0).round() as i32));
+            self.zona(ok, q, HitId::CcMicSlider);
+            if ok {
+                self.cc_mic_slider_rect = Some(presa);
+            }
+        }
+
+        self.alfa = base;
+        // Uscita audio + mixer
+        let q = r(sx, y + 2.0 * PASSO, w, H);
+        let cy = y + 2.0 * PASSO + H * 0.5;
+        let nome = if d.audio.active_device_name.is_empty() { tr("Uscita audio") } else { &d.audio.active_device_name };
+        self.capsula(4, q, uscita(nome), nome, tr("Uscita audio"), 0.0, 44.0, m, HitId::CcDeviceCycle);
+        self.zona(ok, q, HitId::CcDeviceCycle);
+        let hm = hov(HitId::CcMixerToggle);
+        let mx = sx + w - H * 0.5;
+        self.alfa = base * cascata(m, 4);
+        self.pulsante_tondo(mx, cy, 16.0, hm, m.press[HitId::CcMixerToggle as usize], bianco(0.10 + 0.08 * hm), |se| {
+            se.icona("sliders-horizontal", mx, cy, 16.0, bianco(0.92));
+        });
+        self.zona(ok, r(mx - 22.0, cy - 22.0, 44.0, 44.0), HitId::CcMixerToggle);
+
+        self.alfa = base;
+
+        // Tessere: piene di luce quando è acceso
+        let gx = sx + w + 12.0;
+        let lw = (dx - gx - 10.0) * 0.5;
+        let mic = m.mic_on.pos.clamp(0.0, 1.0);
+        let [notte, zitto, sveglio] = [8, 9, 10].map(|i| m.interruttori[i].pos.clamp(0.0, 1.0));
+        let stato_mic = match (&d.in_uso[0], d.mic.available, d.mic.muted) {
+            (_, false, _) => tr("Non c'è"),
+            (_, _, true) => tr("Spento"),
+            (Some(chi), _, _) => chi,
+            _ => tr("Acceso"),
+        };
+        let voci = [
+            (HitId::CcMicToggle, tr("Microfono"), stato_mic, if mic > 0.5 { "microphone" } else { "microphone-slash" }, mic),
+            (HitId::ActNightLight, tr("Notturna"), match d.notturna { Some(true) => tr("Accesa"), Some(false) => tr("Spenta"), None => tr("Apri") }, "moon", notte),
+            (HitId::Silenzio, tr("Silenzio"), if d.silenzio { tr("Niente avvisi") } else { tr("Avvisi attivi") }, if d.silenzio { "bell-slash" } else { "bell" }, zitto),
+            (HitId::Sveglio, tr("Sveglio"), if d.sveglio { tr("Sempre") } else { tr("Spento") }, "eye", sveglio),
+            (HitId::ActSnip, tr("Cattura"), tr("Schermo"), "frame-corners", 0.0),
+            (HitId::ActTaskMgr, tr("Programmi"), tr("Consumi"), "chart-bar", 0.0),
+        ];
+        for (i, (id, nome, stato, simbolo, acceso)) in voci.into_iter().enumerate() {
+            let q = r(gx + (lw + 10.0) * (i % 2) as f32, y + PASSO * (i / 2) as f32, lw, H);
+            self.capsula(i + 1, q, simbolo, nome, stato, acceso, 10.0, m, id);
+            self.zona(ok, q, id);
+        }
+    }
+
+    /// Lastra con simbolo, nome e stato. Accesa, si riempie di luce tutta quanta.
+    #[allow(clippy::too_many_arguments)]
+    fn capsula(&mut self, i: usize, q: D2D_RECT_F, simbolo: &str, nome: &str, stato: &str, acceso: f32, fine: f32, m: &MotionState, id: HitId) {
+        let (h, p) = (m.hover[id as usize], m.press[id as usize]);
+        let (cx, cy) = ((q.left + q.right) * 0.5, (q.top + q.bottom) * 0.5);
+        let (base, e) = (self.alfa, cascata(m, i));
+        self.alfa = base * e;
+        self.attorno(cx, cy, (0.88 + 0.12 * e) * (1.0 + 0.012 * h - 0.035 * p), 0.0, || {
+            self.tessera(q, RAGGIO, h.max(acceso));
+            self.pieno(q, RAGGIO, col(ACCENTO, 0.24 * acceso));
+            let x = q.left + 25.0;
+            // Ogni simbolo ha il suo gesto mentre cambia
+            let a_meta = 4.0 * acceso * (1.0 - acceso);
+            let (giro, k) = match id {
+                HitId::ActNightLight => (-0.55 * (1.0 - acceso), 1.0 + 0.10 * a_meta),
+                HitId::Silenzio => ((acceso * std::f32::consts::TAU * 1.5).sin() * 0.30 * (1.0 - acceso), 1.0),
+                HitId::Sveglio => (0.0, 1.0 - 0.35 * a_meta),
+                HitId::CcMicToggle => (0.0, 1.0 + 0.22 * a_meta),
+                HitId::ActSnip => (0.0, 1.0 + 0.10 * h - 0.22 * p),
+                _ => (0.0, 1.0 + 0.08 * h),
+            };
+            self.attorno(x, cy, k, giro, || self.icona_piena(simbolo, x, cy, 21.0, bianco(0.82 + 0.18 * acceso.max(h)), acceso));
+            let riga = |a: f32, b: f32| D2D_RECT_F { left: q.left + 45.0, top: cy + a, right: q.right - fine, bottom: cy + b };
+            self.testo(nome, riga(-16.5, 0.5), 12.0, S, Sx, bianco(T1));
+            self.testo(stato, riga(0.0, 15.5), 10.5, M, Sx, bianco(T2 + 0.16 * acceso));
+        });
+        self.alfa = base;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mixer(&mut self, ok: bool, sx: f32, dx: f32, y: f32, app_vol: Option<(u32, f32)>, m: &MotionState, d: &AppData) {
+        let w = 228.0;
+        self.testo(tr("Uscita"), r(sx + 2.0, y - 4.0, 120.0, 16.0), 11.5, S, Sx, bianco(T2));
+        for (i, dev) in d.audio.devices.iter().take(3).enumerate() {
+            let id = [HitId::CcDevice0, HitId::CcDevice1, HitId::CcDevice2][i];
+            let q = r(sx, y + 16.0 + 36.0 * i as f32, w, 34.0);
+            let h = m.hover[id as usize];
+            self.pieno(q, 12.0, bianco(if dev.is_default { 0.12 } else { 0.0 } + 0.06 * h));
+            let cy = q.top + 17.0;
+            self.icona_piena(uscita(&dev.name), sx + 20.0, cy, 17.0, if dev.is_default { col(ACCENTO, 1.0) } else { bianco(0.75) }, dev.is_default as u8 as f32);
+            self.testo(&dev.name, D2D_RECT_F { left: sx + 37.0, right: sx + w - 30.0, ..q }, 12.5, M, Sx, bianco(if dev.is_default { T1 } else { 0.78 }));
+            if dev.is_default {
+                self.icona("check!", sx + w - 17.0, cy, 14.0, bianco(0.85));
+            }
+            self.zona(ok, q, id);
+        }
+        let q = r(sx, y + 130.0, w, 36.0);
+        let mic = m.mic_bar.pos.clamp(0.0, 1.0);
+        let spento = d.mic.muted || !d.mic.available;
+        self.cursore_spesso(q, mic, m.mic_swell.pos, m.hover[HitId::CcMicSlider as usize], if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (mic * 100.0).round() as i32));
+        self.zona(ok, q, HitId::CcMicSlider);
+        self.zona(ok, r(sx, y + 130.0, 34.0, 36.0), HitId::CcMicToggle);
+        if ok {
+            self.cc_mic_slider_rect = Some(r(sx + 18.0, y + 130.0, w - 36.0, 36.0));
+        }
+
+        let ax = sx + w + 22.0;
+        self.testo(tr("App"), r(ax, y - 4.0, 120.0, 16.0), 11.5, S, Sx, bianco(T2));
+        let (hx, hy) = (dx - 9.0, y + 3.0);
+        let h = m.hover[HitId::CcMixerToggle as usize];
+        self.icona("x-circle", hx, hy, 20.0, bianco(0.42 + 0.4 * h));
+        self.zona(ok, r(hx - 14.0, hy - 14.0, 28.0, 28.0), HitId::CcMixerToggle);
+        if d.audio.sessions.is_empty() {
+            self.testo(tr("Nessuna app sta suonando"), r(ax, y + 60.0, dx - ax, 30.0), 12.5, M, Centro, bianco(T3));
+        }
+        for (i, s) in d.audio.sessions.iter().take(3).enumerate() {
+            let (im, iv) = [
+                (HitId::CcAppMute0, HitId::CcAppVol0),
+                (HitId::CcAppMute1, HitId::CcAppVol1),
+                (HitId::CcAppMute2, HitId::CcAppVol2),
+            ][i];
+            let cy = y + 16.0 + 50.0 * i as f32 + 25.0;
+            let base = self.alfa;
+            if s.muted {
+                self.alfa = base * 0.45;
+            }
+            self.icona_app(&format!("pid:{}", s.pid), r(ax, cy - 17.0, 34.0, 34.0), [90, 90, 110], "music-note");
+            self.alfa = base;
+            self.zona(ok, r(ax, cy - 18.0, 36.0, 36.0), im);
+            let v = app_vol.filter(|(p, _)| *p == s.pid).map_or(if s.muted { 0.0 } else { s.volume }, |(_, v)| v).clamp(0.0, 1.0);
+            let bx = ax + 46.0;
+            self.testo(&s.name, D2D_RECT_F { left: bx, top: cy - 17.0, right: dx - 40.0, bottom: cy }, 12.5, M, Sx, bianco(T1));
+            self.testo(&format!("{}", (v * 100.0).round() as i32), D2D_RECT_F { left: dx - 40.0, top: cy - 17.0, right: dx, bottom: cy }, 11.5, M, Dx, bianco(T2));
+            let g = m.hover[iv as usize];
+            let bh = 6.0 + 3.0 * g;
+            self.pieno(r(bx, cy + 9.0 - bh * 0.5, dx - bx, bh), bh * 0.5, bianco(0.16));
+            if v > 0.004 {
+                self.pieno(r(bx, cy + 9.0 - bh * 0.5, bh + (dx - bx - bh) * v, bh), bh * 0.5, bianco(0.94));
+            }
+            self.zona(ok, r(bx, cy, dx - bx, 20.0), iv);
+            if ok {
+                self.cc_app_slider_rects[i] = Some((s.pid, r(bx, cy, dx - bx, 20.0)));
+            }
+        }
+    }
+
+    fn media(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let me = &d.media;
+        let acc = vivo(m.current_accent());
+        // In pausa la copertina si ritira un po', come in Musica
+        let p = m.play.pos.clamp(-0.1, 1.1);
+        let lato = 84.0;
+        let (ax, ay) = (sx + lato * 0.5, y + lato * 0.5);
+        let q = r(sx, y, lato, lato);
+        self.attorno(ax, ay, 0.92 + 0.08 * p, 0.0, || {
+            for i in 0..5 {
+                let e = i as f32 * 2.2;
+                self.pieno(r(q.left - e, q.top - e + 5.0, lato + 2.0 * e, lato + 2.0 * e), 19.0 + e, rgba(0, 0, 0, 0.055));
+            }
+            self.disegna_copertina(q, 19.0, acc);
+        });
+
+        let tx = sx + lato + 18.0;
+        let titolo = if me.has_session && !me.title.is_empty() { me.title.as_str() } else { tr("Niente in riproduzione") };
+        let sotto = if me.has_session { me.artist.as_str() } else { tr("Avvia un brano e apparirà qui") };
+        self.testo(titolo, D2D_RECT_F { left: tx, top: y + 12.0, right: dx - 50.0, bottom: y + 38.0 }, 19.0, S, Sx, bianco(T1));
+        self.testo(sotto, D2D_RECT_F { left: tx, top: y + 38.0, right: dx - 50.0, bottom: y + 57.0 }, 13.5, M, Sx, bianco(T2));
+        if let Some(p) = crate::parole::adesso(d) {
+            self.testo(p, D2D_RECT_F { left: tx, top: y + 60.0, right: dx, bottom: y + 80.0 }, 13.5, S, Sx, col(acc, 1.0));
+        } else if !me.source_app.is_empty() && me.has_session {
+            self.testo(&me.source_app, D2D_RECT_F { left: tx, top: y + 58.0, right: dx - 50.0, bottom: y + 74.0 }, 11.0, S, Sx, col(acc, 0.95));
+        }
+        self.barre(dx, y + 30.0, 26.0, m, acc);
+
+        // Avanzamento
+        let by = y + 105.0;
+        let g = m.hover[HitId::MediaScrubber as usize];
+        let (b0, b1) = (sx + 42.0, dx - 42.0);
+        let bh = 6.0 + 4.0 * g;
+        self.pieno(r(b0, by - bh * 0.5, b1 - b0, bh), bh * 0.5, bianco(0.18));
+        let v = m.media_bar.clamp(0.0, 1.0);
+        if v > 0.002 {
+            self.pieno(r(b0, by - bh * 0.5, bh + (b1 - b0 - bh) * v, bh), bh * 0.5, bianco(0.78 + 0.2 * g));
+        }
+        let ora = v * me.duration_secs;
+        self.testo(&mmss(ora), r(sx, by - 10.0, 40.0, 20.0), 11.0, M, Sx, bianco(T2));
+        self.testo(&format!("-{}", mmss(me.duration_secs - ora)), r(dx - 40.0, by - 10.0, 40.0, 20.0), 11.0, M, Dx, bianco(T2));
+        let q = r(b0, by - 12.0, b1 - b0, 24.0);
+        self.zona(ok && me.can_seek, q, HitId::MediaScrubber);
+        if ok {
+            self.scrubber_rect = Some(q);
+        }
+
+        // Comandi
+        let cy = y + 144.0;
+        self.comandi(ok, (sx + dx) * 0.5, cy, 62.0, 1.0, m);
+        // Volume a sinistra, uscita a destra
+        let vol = m.vol_bar.pos.clamp(0.0, 1.0);
+        let muto = d.audio.muted || vol <= 0.005;
+        self.icona(altoparlante(vol, muto), sx + 9.0, cy, 16.0, bianco(0.62 + 0.3 * m.hover[HitId::VolMuteBtn as usize]));
+        self.zona(ok, r(sx - 6.0, cy - 15.0, 30.0, 30.0), HitId::VolMuteBtn);
+        let q = r(sx + 28.0, cy - 11.0, 92.0, 22.0);
+        let g = m.hover[HitId::VolSlider as usize].max(m.vol_swell.pos);
+        let bh = 5.0 + 3.0 * g;
+        self.pieno(r(q.left, cy - bh * 0.5, 92.0, bh), bh * 0.5, bianco(0.18));
+        if !muto {
+            self.pieno(r(q.left, cy - bh * 0.5, bh + (92.0 - bh) * vol, bh), bh * 0.5, bianco(0.78 + 0.2 * g));
+        }
+        self.zona(ok, q, HitId::VolSlider);
+        if ok {
+            self.vol_slider_rect = Some(q);
+        }
+        let hd = m.hover[HitId::CcDeviceCycle as usize];
+        let nome = &d.audio.active_device_name;
+        let wn = self.car.larghezza(nome, 11.5, M).min(100.0);
+        self.testo(nome, r(dx - wn - 2.0, cy - 10.0, wn + 2.0, 20.0), 11.5, M, Dx, bianco(T2 + 0.3 * hd));
+        self.icona(uscita(nome), dx - wn - 15.0, cy, 15.0, bianco(T2 + 0.3 * hd));
+        self.zona(ok, r(dx - wn - 28.0, cy - 14.0, wn + 30.0, 28.0), HitId::CcDeviceCycle);
+    }
+
+    /// Indietro, riproduci e avanti; `k` è la grandezza rispetto alla scheda Media.
+    pub(crate) fn comandi(&mut self, ok: bool, cx: f32, cy: f32, passo: f32, k: f32, m: &MotionState) {
+        let p = m.play.pos.clamp(-0.1, 1.1);
+        for (id, x, corpo) in [(HitId::MediaPrev, cx - passo, 27.0 * k), (HitId::MediaPlayPause, cx, 34.0 * k), (HitId::MediaNext, cx + passo, 27.0 * k)] {
+            let (h, pr) = (m.hover[id as usize], m.press[id as usize]);
+            self.cerchio(x, cy, 23.0 * k * (0.8 + 0.2 * h), bianco(0.10 * h));
+            let spinta = match id { HitId::MediaPrev => -4.0 * pr, HitId::MediaNext => 4.0 * pr, _ => 0.0 };
+            self.attorno(x, cy, 1.0 + 0.05 * h - 0.14 * pr, 0.0, || match id {
+                HitId::MediaPlayPause => {
+                    let p = p.clamp(0.0, 1.0);
+                    self.attorno(x, cy, 1.0 - 0.45 * p, 0.0, || self.icona("play+", x + 1.5 * k, cy, corpo, bianco((1.0 - p * 1.6).max(0.0))));
+                    self.attorno(x, cy, 0.55 + 0.45 * p, 0.0, || self.icona("pause+", x, cy, corpo, bianco((p * 1.6 - 0.6).max(0.0))));
+                }
+                HitId::MediaPrev => self.icona("skip-back+", x + spinta, cy, corpo, bianco(0.95)),
+                _ => self.icona("skip-forward+", x + spinta, cy, corpo, bianco(0.95)),
+            });
+            let mezza = (25.0 * k).min(passo * 0.5);
+            self.zona(ok, r(x - mezza, cy - 25.0 * k, 2.0 * mezza, 50.0 * k), id);
+        }
+    }
+
+    fn sistema(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        // Quattro anelli sottili; oltre il 90% cambiano tinta
+        let g = &d.gpu;
+        let vram = g.vram_used_gb / g.vram_total_gb.max(0.1);
+        let voci = [
+            ("CPU", "cpu", d.cpu_pct as f32 / 100.0, format!("{}%", d.cpu_pct)),
+            ("GPU", "graphics-card", g.util_pct as f32 / 100.0, format!("{}%", g.util_pct)),
+            ("RAM", "memory", d.ram_pct as f32 / 100.0, format!("{:.0} GB", d.ram_used_gb)),
+            ("VRAM", "stack", vram, format!("{:.1} GB", g.vram_used_gb)),
+        ];
+        let passo = (dx - sx) / 4.0;
+        for (i, (nome, simbolo, q, valore)) in voci.into_iter().enumerate() {
+            let x = sx + passo * i as f32;
+            let (cx, cy) = (x + 30.0, y + 44.0);
+            // La GPU al massimo è normale mentre si gioca
+            let c = if q > 0.9 && nome != "GPU" { ARANCIO } else { ACCENTO };
+            self.cerchio(cx, cy, 21.0, bianco(0.05));
+            self.arco(cx, cy, 25.0, 1.0, 3.0, bianco(0.13));
+            self.arco(cx, cy, 25.0, q, 3.0, col(c, 1.0));
+            self.icona(simbolo, cx, cy, 20.0, bianco(0.95));
+            self.testo(&valore, r(x + 64.0, cy - 18.0, passo - 62.0, 20.0), 15.0, S, Sx, bianco(T1));
+            self.testo(nome, r(x + 64.0, cy + 1.0, passo - 62.0, 16.0), 10.5, M, Sx, bianco(T2));
+        }
+
+        // Rete, temperature, programmi, meteo
+        let ty = y + 98.0;
+        let h = 68.0;
+        let larghi = [138.0, 122.0, 138.0, dx - sx - 398.0 - 30.0];
+        let posto = |i: usize| r(sx + larghi[..i].iter().sum::<f32>() + 10.0 * i as f32, ty, larghi[i], h);
+        let base = self.alfa;
+        self.alfa = base * cascata(m, 1);
+        let q = posto(0);
+        self.tessera(q, 20.0, 0.0);
+        self.traccia(&d.net_history, 1.0, r(q.left + 1.0, ty + 26.0, larghi[0] - 2.0, 41.0), ACCENTO);
+        for (i, (s, v)) in [("arrow-down!", d.net_down_mbps), ("arrow-up!", d.net_up_mbps)].into_iter().enumerate() {
+            let x = q.left + 12.0 + 62.0 * i as f32;
+            self.icona(s, x + 4.0, ty + 19.0, 12.0, bianco(T2));
+            let t = if v >= 100.0 { format!("{v:.0}") } else { format!("{v:.1}") };
+            self.testo(&format!("{t} Mb"), r(x + 12.0, ty + 9.0, 60.0, 20.0), 11.0, S, Sx, bianco(T1));
+        }
+
+        self.alfa = base * cascata(m, 2);
+        let q = posto(1);
+        self.tessera(q, 20.0, 0.0);
+        let x = q.left + 12.0;
+        let fine = self.calore(x, ty + 22.0, 13.0, "GPU", gradi_gpu(d));
+        self.calore(fine + 9.0, ty + 22.0, 13.0, "CPU", gradi_cpu(d));
+        let mut sotto = Vec::new();
+        if g.available {
+            sotto.push(format!("{} W", g.power_w));
+        }
+        if let Some(k) = d.disks.first() {
+            sotto.push(format!("{} {:.0} GB", k.mount, k.free_gb));
+        }
+        self.testo(&sotto.join(" · "), D2D_RECT_F { left: x, top: ty + 38.0, right: q.right - 6.0, bottom: ty + 56.0 }, 11.0, M, Sx, bianco(T2));
+
+        // Chi sta consumando di più; un clic apre l'elenco
+        self.alfa = base * cascata(m, 3);
+        let q = posto(2);
+        let hp = m.hover[HitId::ProcApri as usize];
+        self.tessera(q, 20.0, hp);
+        let (cy, x) = (ty + 34.0, q.left + 12.0);
+        let (nome, uso) = match &d.primo_processo {
+            Some(p) => {
+                self.icona_app(&format!("pid:{}", p.pid), r(x, cy - 14.0, 28.0, 28.0), [90, 90, 110], "chart-bar");
+                (nome_processo(&p.nome), format!("{} CPU", percento(p.cpu)))
+            }
+            None => {
+                self.icona("chart-bar", x + 14.0, cy, 20.0, bianco(T2));
+                (tr("Programmi").into(), tr("Consumi").into())
+            }
+        };
+        self.testo(&nome, D2D_RECT_F { left: x + 36.0, top: cy - 17.0, right: q.right - 20.0, bottom: cy }, 12.0, S, Sx, bianco(T1));
+        self.testo(&uso, D2D_RECT_F { left: x + 36.0, top: cy, right: q.right - 20.0, bottom: cy + 16.0 }, 11.0, M, Sx, bianco(T2));
+        self.icona("caret-right!", q.right - 13.0, cy, 11.0, bianco(T3 + 0.4 * hp));
+        self.zona(ok, q, HitId::ProcApri);
+
+        self.alfa = base * cascata(m, 4);
+        let q = posto(3);
+        self.tessera(q, 20.0, 0.0);
+        let me = &d.weather;
+        if me.available {
+            let (ico, c) = meteo(me.wmo_code, me.is_day);
+            self.icona(ico, q.left + 24.0, ty + 24.0, 21.0, col(c, 1.0));
+            self.testo(&format!("{}°", gradi(me.temp_c)), r(q.left + 40.0, ty + 12.0, 44.0, 24.0), 16.0, S, Sx, bianco(T1));
+            self.testo(&format!("{}° / {}°", gradi(me.min_c), gradi(me.max_c)), r(q.left, ty + 41.0, larghi[3], 16.0), 11.0, M, Centro, bianco(T2));
+        } else {
+            // Senza una città scelta il riquadro fa da pulsante
+            let da_scegliere = me.desc == crate::state::SENZA_CITTA;
+            let hov = m.hover[HitId::Citta as usize];
+            let (t, a) = if da_scegliere { (tr("Scegli\nla città"), T2 + 0.35 * hov) } else { (tr("Meteo\nassente"), T3) };
+            self.testo_in(t, q, 11.5, M, Centro, true, bianco(a));
+            if da_scegliere {
+                self.zona(ok, q, HitId::Citta);
+            }
+        }
+        self.alfa = base;
+    }
+
+    /// I quattro programmi che consumano di più, con il pulsante per chiuderli.
+    fn processi(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let cy = y + 5.0;
+        for (id, s, x) in [(HitId::ProcEsci, "caret-left!", sx + 11.0), (HitId::ActTaskMgr, "arrow-square-out", dx - 11.0)] {
+            let h = m.hover[id as usize];
+            self.cerchio(x, cy, 13.0, bianco(0.08 + 0.10 * h));
+            self.icona(s, x, cy, 14.0, bianco(T2 + 0.35 * h));
+            self.zona(ok, r(x - 15.0, cy - 15.0, 30.0, 30.0), id);
+        }
+        self.testo(tr("Programmi"), r(sx + 32.0, y - 5.0, 140.0, 20.0), 14.0, S, Sx, bianco(T1));
+        // Selettore CPU / RAM
+        let (lw, sel) = (50.0, m.per_ram.pos.clamp(-0.1, 1.1));
+        let x0 = dx - 32.0 - 2.0 * lw;
+        self.pieno(r(x0 - 2.0, cy - 13.0, 2.0 * lw + 4.0, 26.0), 13.0, bianco(0.08));
+        self.pieno(r(x0 + lw * sel, cy - 11.0, lw, 22.0), 11.0, bianco(0.19));
+        for (i, (id, t)) in [(HitId::ProcCpu, "CPU"), (HitId::ProcRam, "RAM")].into_iter().enumerate() {
+            let q = r(x0 + lw * i as f32, cy - 13.0, lw, 26.0);
+            let su = 1.0 - (sel - i as f32).abs().min(1.0);
+            self.testo(t, q, 11.5, S, Centro, bianco(T2 + 0.35 * su.max(m.hover[id as usize])));
+            self.zona(ok, q, id);
+        }
+        if d.processi.is_empty() {
+            self.testo(tr("Un attimo…"), r(sx, y + 70.0, dx - sx, 24.0), 12.5, M, Centro, bianco(T3));
+        }
+        let ram = sel > 0.5;
+        let max = d.processi.iter().map(|p| if ram { p.mb } else { p.cpu }).fold(if ram { 1.0 } else { 4.0 }, f32::max);
+        for (i, p) in d.processi.iter().enumerate() {
+            let (id, ry) = (HitId::PROC_VIA[i], y + 26.0 + 35.5 * i as f32);
+            let cy = ry + 16.0;
+            let q = r(sx, ry, dx - sx, 32.0);
+            self.tessera(q, 12.0, 0.0);
+            self.icona_app(&format!("pid:{}", p.pid), r(sx + 8.0, cy - 11.0, 22.0, 22.0), [90, 90, 110], "app-window");
+            self.testo(&nome_processo(&p.nome), r(sx + 40.0, ry, 150.0, 32.0), 12.5, S, Sx, bianco(T1));
+            // Barra e valore
+            let (bx, bw) = (sx + 200.0, 130.0);
+            let v = if ram { p.mb } else { p.cpu };
+            self.pieno(r(bx, cy - 3.0, bw, 6.0), 3.0, bianco(0.12));
+            self.pieno(r(bx, cy - 3.0, 6.0 + (bw - 6.0) * (v / max).clamp(0.0, 1.0), 6.0), 3.0, col(ACCENTO, 1.0));
+            let t = if ram { peso(p.mb) } else { percento(p.cpu) };
+            self.testo(&t, r(bx + bw + 4.0, ry, 62.0, 32.0), 12.0, S, Dx, bianco(0.88));
+            if p.protetto {
+                self.testo(if p.nome.to_lowercase().starts_with("liquid") { tr("sono io") } else { "Windows" }, r(dx - 82.0, ry, 76.0, 32.0), 11.0, M, Centro, bianco(T3));
+                continue;
+            }
+            let (h, pr) = (m.hover[id as usize], m.press[id as usize]);
+            let q = r(dx - 78.0, cy - 11.5, 70.0, 23.0);
+            let (t, fondo, ink) = match p.fase {
+                Fase::Niente => (tr("Chiudi"), bianco(0.10 + 0.10 * h), bianco(0.92)),
+                Fase::Chiede => (tr("Chiudo…"), bianco(0.06), bianco(T3)),
+                Fase::Forza => (tr("Forza"), col(ROSSO, 0.80 + 0.20 * h), inchiostro(0.95)),
+            };
+            self.attorno((q.left + q.right) * 0.5, cy, 1.0 + 0.03 * h - 0.08 * pr, 0.0, || {
+                self.pieno(q, 11.5, fondo);
+                self.testo(t, q, 11.5, S, Centro, ink);
+            });
+            self.zona(ok && p.fase != Fase::Chiede, q, id);
+            if ok {
+                self.processi_in_vista[i] = Some((p.nome.clone(), p.fase));
+            }
+        }
+    }
+
+    /// Andamento con riempimento sfumato; la scala arriva almeno fino a `cima`.
+    pub(crate) fn traccia(&self, v: &[f32], cima: f32, q: D2D_RECT_F, c: [u8; 3]) {
+        if v.len() < 3 {
+            return;
+        }
+        let max = v.iter().copied().fold(cima, f32::max);
+        let passo = (q.right - q.left) / (v.len() - 1) as f32;
+        let p = |i: usize| pt(q.left + passo * i as f32, q.bottom - 4.0 - (v[i] / max) * (q.bottom - q.top - 10.0));
+        let curva = |s: &ID2D1GeometrySink| unsafe {
+            for i in 1..v.len() {
+                let (a, b) = (p(i - 1), p(i));
+                let mx = (a.x + b.x) * 0.5;
+                s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: pt(mx, a.y), point2: pt(mx, b.y), point3: b });
+            }
+        };
+        let area = self.percorso(|s| unsafe {
+            s.BeginFigure(pt(q.left, q.bottom), D2D1_FIGURE_BEGIN_FILLED);
+            s.AddLine(p(0));
+            curva(s);
+            s.AddLine(pt(q.right, q.bottom));
+            s.EndFigure(D2D1_FIGURE_END_CLOSED);
+        });
+        let linea = self.percorso(|s| unsafe {
+            s.BeginFigure(p(0), D2D1_FIGURE_BEGIN_HOLLOW);
+            curva(s);
+            s.EndFigure(D2D1_FIGURE_END_OPEN);
+        });
+        // Gli angoli seguono quelli della tessera che lo contiene
+        self.dentro(D2D_RECT_F { top: q.top - 40.0, ..q }, 19.0, || unsafe {
+            if let Some(a) = area {
+                self.rt.FillGeometry(&a, self.pen(col(c, 0.16)), None);
+            }
+            if let Some(l) = linea {
+                self.rt.DrawGeometry(&l, self.pen(col(c, 0.9)), 1.6, &self.tondo);
+            }
+        });
+    }
+
+    fn timer(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let t = &d.timer;
+        let (cx, cy, raggio) = (sx + 83.0, y + 83.0, 73.0);
+        let q = t.remaining_secs as f32 / t.total_secs.max(1) as f32;
+        self.cerchio(cx, cy, raggio - 6.0, bianco(0.04));
+        self.arco(cx, cy, raggio, 1.0, 3.0, bianco(0.14));
+        self.arco(cx, cy, raggio, q, 3.0, col(ACCENTO, 1.0));
+        // Una goccia di luce in testa all'arco
+        let a = q * std::f32::consts::TAU;
+        let (gx, gy) = (cx + a.sin() * raggio, cy - a.cos() * raggio);
+        self.cerchio(gx, gy, 8.0, col(ACCENTO, 0.25));
+        self.cerchio(gx, gy, 4.6, bianco(1.0));
+        self.rullo(&m.conto, r(cx - 60.0, cy - 26.0, 120.0, 40.0), 31.0, 500, Centro, bianco(T1));
+        let stato = if t.running { tr("in corso") } else if t.remaining_secs < t.total_secs { tr("in pausa") } else { tr("pronto") };
+        self.testo(stato, r(cx - 50.0, cy + 14.0, 100.0, 18.0), 11.5, M, Centro, bianco(T2));
+
+        // Comandi e durate
+        let bx = sx + 184.0;
+        let (hs, ps) = (m.hover[HitId::TimerStartPause as usize], m.press[HitId::TimerStartPause as usize]);
+        let (x, by) = (bx + 27.0, y + 35.0);
+        self.pulsante_tondo(x, by, 27.0, hs, ps, col(ACCENTO, 0.24 + 0.12 * hs), |se| {
+            se.icona(if t.running { "pause+" } else { "play+" }, x + if t.running { 0.0 } else { 1.5 }, by, 24.0, bianco(1.0));
+        });
+        self.zona(ok, r(x - 28.0, by - 28.0, 56.0, 56.0), HitId::TimerStartPause);
+        let (hr, pr) = (m.hover[HitId::TimerReset as usize], m.press[HitId::TimerReset as usize]);
+        let x2 = bx + 91.0;
+        self.pulsante_tondo(x2, by, 27.0, hr, 0.0, bianco(0.11 + 0.08 * hr), |se| {
+            se.attorno(x2, by, 1.0, -pr * 2.6, || se.icona("arrow-counter-clockwise!", x2, by, 22.0, bianco(0.95)));
+        });
+        self.zona(ok, r(x2 - 28.0, by - 28.0, 56.0, 56.0), HitId::TimerReset);
+        let durate = [
+            (HitId::TimerPreset5, "5 min", 300),
+            (HitId::TimerPreset15, "15 min", 900),
+            (HitId::TimerPreset25, "25 min", 1500),
+            (HitId::TimerAddMin, "+1 min", 0),
+        ];
+        for (i, (id, nome, s)) in durate.into_iter().enumerate() {
+            let q = r(bx + 62.0 * (i % 2) as f32, y + 82.0 + 43.0 * (i / 2) as f32, 56.0, 36.0);
+            let h = m.hover[id as usize];
+            let scelto = s > 0 && t.total_secs == s;
+            let (px, py) = ((q.left + q.right) * 0.5, (q.top + q.bottom) * 0.5);
+            self.attorno(px, py, 1.0 + 0.03 * h - 0.07 * m.press[id as usize], 0.0, || {
+                self.tessera(q, 12.0, h);
+                self.pieno(q, 12.0, col(ACCENTO, if scelto { 0.26 } else { 0.0 }));
+                self.testo(nome, q, 12.0, S, Centro, bianco(if scelto { 1.0 } else { 0.85 }));
+            });
+            self.zona(ok, q, id);
+        }
+
+        // Selettore: si gira con la rotella; in alto i numeri più grandi
+        let q = r(sx + 324.0, y, dx - sx - 324.0, 166.0);
+        self.tessera(q, RAGGIO, 0.0);
+        let (cx, cy) = ((q.left + q.right) * 0.5, y + 83.0);
+        let libero = if t.running { 0.35 } else { 1.0 };
+        // Tacche come su una ghiera, che scorrono con i numeri
+        for k in -14..=14 {
+            let dist = k as f32 / 4.0 - m.ruota.pos.fract() + if m.ruota.pos.fract() > 0.5 { 1.0 } else { 0.0 };
+            if dist.abs() > 1.95 {
+                continue;
+            }
+            let ty = cy - (dist * 0.52).sin() * 82.0;
+            let lunga = if k % 4 == 0 { 13.0 } else { 7.0 };
+            self.pieno(r(q.left + 14.0, ty - 0.6, lunga, 1.2), 0.6, bianco(0.38 * libero * (1.0 - dist.abs() / 2.0)));
+        }
+        self.pieno(r(q.left + 14.0, cy - 1.0, 22.0, 2.0), 1.0, col(ACCENTO, libero));
+        let base = self.alfa;
+        let pos = m.ruota.pos.clamp(-0.4, DURATE as f32 - 0.6);
+        for k in -2..=2 {
+            let i = pos.round() as i32 + k;
+            let dist = i as f32 - pos;
+            if i < 0 || i as usize >= DURATE || dist.abs() > 2.3 {
+                continue;
+            }
+            // Il tamburo: verso i bordi i numeri si stringono e svaniscono
+            let a = dist * 0.52;
+            let (ny, k) = (cy - a.sin() * 74.0, a.cos());
+            self.alfa = base * libero * (1.0 - dist.abs() * 0.40).clamp(0.0, 1.0);
+            self.attorno(cx - 14.0, ny, (0.55 + 0.45 * k) * (1.0 - 0.10 * dist.abs().min(1.0)), 0.0, || {
+                self.testo(&minuti(i as usize).to_string(), r(cx - 64.0, ny - 18.0, 74.0, 36.0), 25.0, if dist.abs() < 0.5 { S } else { 500 }, Dx, bianco(T1));
+            });
+        }
+        self.alfa = base * libero;
+        self.testo("min", r(cx + 17.0, cy - 12.0, 50.0, 26.0), 14.0, S, Sx, bianco(T2));
+        self.alfa = base;
+        for (id, s, ay) in [(HitId::MinutiPiu, "caret-up!", y + 18.0), (HitId::MinutiMeno, "caret-down!", y + 148.0)] {
+            let h = m.hover[id as usize];
+            let x = q.right - 18.0;
+            self.cerchio(x, ay, 10.0, bianco((0.06 + 0.10 * h) * libero));
+            self.icona(s, x, ay, 10.0, bianco((T2 + 0.3 * h) * libero));
+            // Tutta la metà fa da pulsante
+            self.zona(ok && !t.running, r(q.left, if id == HitId::MinutiPiu { y } else { cy + 18.0 }, q.right - q.left, 65.0), id);
+        }
+    }
+
+    /// Una scheda per agente: un anello per la sessione, uno per la settimana. Oltre tre, schede basse su due file.
+    fn agenti(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let n = d.agenti.len().min(6);
+        if n == 0 {
+            let cx = (sx + dx) * 0.5;
+            self.icona("robot", cx, y + 60.0, 34.0, bianco(T3));
+            self.testo(tr("Ancora niente"), r(cx - 160.0, y + 88.0, 320.0, 22.0), 14.5, S, Centro, bianco(T1));
+            self.testo(tr("Le quote compaiono quando usi un agente in T3 Code"), r(cx - 220.0, y + 110.0, 440.0, 20.0), 12.0, M, Centro, bianco(T2));
+            return;
+        }
+        let base = self.alfa;
+        let basse = n > 3;
+        let colonne = if basse { 3 } else { n };
+        let w = (dx - sx - 10.0 * (colonne - 1) as f32) / colonne as f32;
+        let nella_pillola = if d.config.in_vista.contains(&crate::voci::Voce::Agente) { crate::voci::agenti(d) } else { Vec::new() };
+        let rimasta = d.config.quota_rimasta;
+        let raggruppati = d.agenti.iter().any(|a| !a.gruppo.is_empty());
+        for (i, a) in d.agenti.iter().take(n).enumerate() {
+            let t = cascata(m, i);
+            self.alfa = base * t;
+            let h = if basse { 78.0 } else { 166.0 };
+            let q = r(sx + (w + 10.0) * (i % colonne) as f32, y + 88.0 * (i / colonne) as f32 + 6.0 * (1.0 - t), w, h);
+            // Quello con la stella piena è nella pillola; un clic su un altro lo sostituisce
+            let id = HitId::AGENTE[i];
+            let hov = m.hover[id as usize];
+            let scelto = nella_pillola.iter().any(|s| std::ptr::eq(*s, a));
+            self.tessera(q, 20.0, hov);
+            let (tx, ty) = (q.right - 19.0, q.top + if basse { 17.0 } else { 21.0 });
+            self.icona(if scelto { "star+" } else { "star" }, tx, ty, 14.0, if scelto { col(ACCENTO, 1.0) } else { bianco(T3 + 0.45 * hov) });
+            self.zona(ok, q, id);
+            if basse {
+                let intero = a.chiave();
+                let nome = if self.car.larghezza(&intero, 12.5, S) < w - 44.0 || a.gruppo.is_empty() { &intero } else { &a.gruppo };
+                self.testo(nome, r(q.left + 14.0, q.top + 8.0, w - 42.0, 18.0), 12.5, S, Sx, bianco(T1));
+                for (k, l) in a.limiti.iter().enumerate() {
+                    let (v, ry) = (l.quota(rimasta), q.top + 30.0 + 21.0 * k as f32);
+                    self.testo(&l.nome(), r(q.left + 14.0, ry, 58.0, 16.0), 10.5, M, Sx, bianco(T2));
+                    let largo = w - 14.0 - 60.0 - 48.0;
+                    self.pieno(r(q.left + 74.0, ry + 6.0, largo, 4.0), 2.0, bianco(0.13));
+                    if v.arco >= 0.005 {
+                        self.pieno(r(q.left + 74.0, ry + 6.0, (largo * v.arco * t).max(4.0), 4.0), 2.0, col(colore_quota(l.adesso() as i32), 1.0));
+                    }
+                    self.testo(&v.numero(), r(q.right - 50.0, ry, 38.0, 16.0), 11.0, S, Dx, bianco(T1));
+                }
+                continue;
+            }
+            self.icona("robot", q.left + 23.0, q.top + 21.0, 17.0, bianco(0.92));
+            self.testo(&a.nome, r(q.left + 38.0, q.top + 10.0, w - 68.0, 22.0), 13.5, S, Sx, bianco(T1));
+            // Di quali modelli è la quota
+            self.testo(&a.gruppo, r(q.left + 38.0, q.top + 28.0, w - 50.0, 16.0), 11.0, M, Sx, bianco(T2));
+            // Con una sola finestra l'anello sta in mezzo
+            let passo = (w - 12.0) / a.limiti.len().max(1) as f32;
+            for (k, l) in a.limiti.iter().enumerate() {
+                let v = l.quota(rimasta);
+                let (cx, cy) = (q.left + 6.0 + passo * (k as f32 + 0.5), q.top + if raggruppati { 82.0 } else { 73.0 });
+                self.arco(cx, cy, 27.0, 1.0, 4.0, bianco(0.13));
+                if v.arco >= 0.005 {
+                    crate::voci::sfumato(v, t, |da, a, c| self.arco_da(cx, cy, 27.0, da, a, 4.0, col(c, 1.0)));
+                }
+                self.testo(&v.numero(), r(cx - 27.0, cy - 14.0, 54.0, 20.0), 13.0, S, Centro, bianco(T1));
+                self.testo(crate::agenti::parola(rimasta), r(cx - 27.0, cy + 2.0, 54.0, 13.0), 8.8, M, Centro, bianco(T2));
+                self.testo(&l.nome(), r(cx - passo * 0.5, cy + 35.0, passo, 17.0), 11.5, S, Centro, bianco(T1));
+                // Quanto manca a ripartire da zero
+                self.testo(&l.quando().unwrap_or_else(|| if l.adesso() < 0.5 { tr("non usata").into() } else { String::new() }), r(cx - passo * 0.5, cy + 51.0, passo, 16.0), 10.5, M, Centro, bianco(T2));
+            }
+        }
+        self.alfa = base;
+    }
+
+    /// Gli ultimi testi e immagini copiati.
+    fn appunti(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let n = d.appunti.len();
+        let cx = (sx + dx) * 0.5;
+        if n == 0 {
+            let (titolo, sotto) = if d.config.appunti {
+                (tr("Ancora niente"), tr("Quello che copi compare qui. Resta solo in memoria, mai su disco"))
+            } else {
+                (tr("Appunti spenti"), tr("Si accendono dalle impostazioni"))
+            };
+            self.icona("clipboard-text", cx, y + 60.0, 34.0, bianco(T3));
+            self.testo(titolo, r(cx - 160.0, y + 88.0, 320.0, 22.0), 14.5, S, Centro, bianco(T1));
+            self.testo(sotto, r(cx - 220.0, y + 110.0, 440.0, 20.0), 12.0, M, Centro, bianco(T2));
+            return;
+        }
+        let base = self.alfa;
+        self.testo(tr("Appunti"), r(sx, y - 5.0, 100.0, 20.0), 14.0, S, Sx, bianco(T1));
+        let wt = self.car.larghezza(tr("Appunti"), 14.0, S);
+        self.testo(tr("un clic per ricopiare"), r(sx + wt + 8.0, y - 4.0, 200.0, 20.0), 12.0, M, Sx, bianco(T2));
+        let hs = m.hover[HitId::RitSvuota as usize];
+        self.cerchio(dx - 11.0, y + 5.0, 13.0, bianco(0.08 + 0.10 * hs));
+        self.icona("trash", dx - 11.0, y + 5.0, 14.0, bianco(T2 + 0.35 * hs));
+        self.zona(ok, r(dx - 25.0, y - 9.0, 28.0, 28.0), HitId::RitSvuota);
+
+        const LARGA: f32 = 120.5;
+        let passo = (dx - sx - LARGA) / (RITAGLI - 1) as f32;
+        for v in &d.appunti {
+            let Some(t) = m.ritagli.iter().find(|t| t.id == v.id) else { continue };
+            let pos = t.x.pos - m.rit_scroll.pos;
+            let lato = if pos < 0.0 { 1.0 + pos } else { (RITAGLI as f32 - pos).min(1.0) };
+            if lato <= 0.01 {
+                continue;
+            }
+            let q = r(sx + pos * passo, y + 25.0, LARGA, 133.0);
+            let posto = pos.round();
+            let (mut hov, mut via, mut premuto) = (0.0, 0.0, 0.0);
+            if (0.0..RITAGLI as f32).contains(&posto) && (pos - posto).abs() < 0.25 {
+                let s = posto as usize;
+                let (id, x) = (HitId::RITAGLIO[s], HitId::RITAGLIO_VIA[s]);
+                via = m.hover[x as usize];
+                hov = m.hover[id as usize].max(via);
+                premuto = m.press[id as usize];
+                self.zona(ok, q, id);
+                self.zona(ok, r(q.right - 27.0, q.top + 1.0, 26.0, 26.0), x);
+                if ok {
+                    self.ritagli_in_vista[s] = Some(v.id);
+                }
+            }
+            let k = balzo(t.eta);
+            self.alfa = base * lato * k.clamp(0.0, 1.0);
+            let (mx, my) = ((q.left + q.right) * 0.5, (q.top + q.bottom) * 0.5);
+            let scala = (0.6 + 0.4 * k).max(0.01) * (1.0 + 0.015 * hov - 0.05 * premuto);
+            self.attorno(mx, my, scala, 0.0, || {
+                self.tessera(q, 17.0, hov);
+                match &v.cosa {
+                    Cosa::Testo(_) => {
+                        let corto = v.anteprima.chars().count() <= 24;
+                        let (corpo, lato) = if corto { (14.0, Centro) } else { (11.0, Sx) };
+                        let area = D2D_RECT_F { left: q.left + 11.0, top: q.top + 11.0, right: q.right - 11.0, bottom: q.bottom - 27.0 };
+                        self.testo_in(&v.anteprima, area, corpo, if corto { S } else { M }, lato, true, bianco(0.92));
+                    }
+                    Cosa::Immagine { mini, .. } => {
+                        // Intera, senza tagli
+                        let (aw, ah) = (LARGA - 14.0, 98.0);
+                        let s = (aw / mini.w as f32).min(ah / mini.h as f32);
+                        let (w, h) = (mini.w as f32 * s, mini.h as f32 * s);
+                        self.miniatura(v.id, mini, r(mx - w * 0.5, q.top + 7.0 + (ah - h) * 0.5, w, h), 9.0);
+                    }
+                }
+                let eta = v.quando.elapsed().as_secs() as i64;
+                let quando = if eta < 60 { tr("adesso").to_string() } else { tf("{} fa", &[&crate::t3::durata(eta)]) };
+                let (s, t) = match &v.cosa { Cosa::Testo(_) => ("text-aa", quando), _ => ("image", v.anteprima.to_string()) };
+                self.icona(s, q.left + 17.0, q.bottom - 14.0, 11.0, bianco(T3));
+                self.testo(&t, r(q.left + 28.0, q.bottom - 23.0, LARGA - 34.0, 18.0), 10.5, M, Sx, bianco(T3));
+                // Ricopiato: la spunta copre la tessera per un attimo
+                if let Some((_, e)) = m.copiato.filter(|c| c.0 == v.id) {
+                    let a = (1.0 - ((e - 0.9) / 0.4).clamp(0.0, 1.0)) * entra(e);
+                    self.pieno(q, 17.0, rgba(20, 24, 40, 0.78 * a));
+                    self.attorno(mx, my - 8.0, balzo(e).max(0.01), 0.0, || self.icona("check-circle", mx, my - 8.0, 34.0, col(VERDE, a)));
+                    self.testo(tr("Copiato"), r(q.left, my + 14.0, LARGA, 20.0), 12.5, S, Centro, bianco(T1 * a));
+                } else {
+                    self.icona("x-circle", q.right - 14.0, q.top + 14.0, 17.0, bianco((0.60 + 0.38 * via) * hov));
+                }
+            });
+        }
+        self.alfa = base;
+        if n > RITAGLI {
+            let (w, dentro) = (56.0, 56.0 * RITAGLI as f32 / n as f32);
+            let f = (m.rit_scroll.pos / (n - RITAGLI) as f32).clamp(0.0, 1.0);
+            self.pieno(r(cx - w * 0.5, y + 163.0, w, 3.0), 1.5, bianco(0.12));
+            self.pieno(r(cx - w * 0.5 + (w - dentro) * f, y + 163.0, dentro, 3.0), 1.5, bianco(0.55));
+        }
+    }
+
+    /// Impostazioni: due riquadri di interruttori.
+    fn impostazioni(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState) {
+        let w = (dx - sx - 12.0) * 0.5;
+        const ALTA: f32 = 34.0;
+        let voci = [
+            (HitId::ActGlassThemeToggle, tr("Vetro scuro"), "moon"),
+            (HitId::ActStyleToggle, tr("Pillola sospesa"), "drop"),
+            (HitId::ActFullscreenToggle, tr("Solo avvisi nei giochi"), "game-controller"),
+            (HitId::ImpAvvio, tr("Avvio con Windows"), "power!"),
+            (HitId::ImpAvvisi, tr("Attività dal vivo"), "sparkle"),
+            (HitId::ImpT3, "T3 Code", "chat-text"),
+            (HitId::ImpAppunti, tr("Appunti"), "clipboard-text"),
+            (HitId::ImpPartite, tr("Riepilogo partite"), "chart-bar"),
+            (HitId::ImpRisparmio, tr("Risparmio"), "leaf"),
+        ];
+        for i in 0..2 {
+            self.tessera(r(sx + (w + 12.0) * i as f32, y - 2.0, w, 5.0 * ALTA), RAGGIO, 0.0);
+        }
+        for i in 0..10 {
+            let x = sx + (w + 12.0) * (i / 5) as f32;
+            let ry = y - 2.0 + ALTA * (i % 5) as f32;
+            let cy = ry + ALTA * 0.5;
+            if i % 5 > 0 {
+                self.pieno(r(x + 42.0, ry, w - 54.0, 1.0), 0.0, bianco(0.07));
+            }
+            if let Some((id, nome, simbolo)) = voci.get(i).copied() {
+                let manca = id == HitId::ImpT3 && crate::t3::programma().is_none();
+                let v = m.interruttori[i].pos.clamp(0.0, 1.0);
+                self.icona_piena(simbolo, x + 24.0, cy, 16.0, bianco(if manca { T3 } else { 0.55 + 0.40 * v }), 0.4 * v);
+                self.testo(nome, r(x + 42.0, ry, 140.0, ALTA), 12.5, M, Sx, bianco(if manca { T3 } else { T1 }));
+                if manca {
+                    self.testo(tr("non installato"), r(x + w - 112.0, ry, 100.0, ALTA), 11.0, M, Dx, bianco(T3));
+                    continue;
+                }
+                self.interruttore(x + w - 12.0, cy, m.interruttori[i].pos, m.hover[id as usize]);
+                self.zona(ok, r(x, ry, w, ALTA), id);
+            } else {
+                let h = m.hover[HitId::ImpTutte as usize];
+                self.pieno(r(x + 6.0, ry + 3.0, w - 12.0, ALTA - 6.0), 11.0, bianco(0.08 + 0.10 * h));
+                self.icona("sliders-horizontal", x + 24.0, cy, 16.0, bianco(0.95));
+                self.testo(tr("Tutte le impostazioni"), r(x + 42.0, ry, 170.0, ALTA), 12.5, S, Sx, bianco(T1));
+                self.icona("caret-right!", x + w - 22.0, cy, 11.0, bianco(T2 + 0.35 * h));
+                self.zona(ok, r(x, ry, w, ALTA), HitId::ImpTutte);
+            }
+        }
+    }
+
+    /// Ripiano: i file lasciati qui, pronti da riprendere.
+    fn ripiano(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let base = self.alfa;
+        let sopra = m.rilascio.pos.clamp(0.0, 1.0);
+        let n = d.ripiano.len();
+        let cx = (sx + dx) * 0.5;
+
+        if n > 0 && sopra < 0.99 {
+            let vis = base * (1.0 - sopra * 1.8).max(0.0);
+            self.alfa = vis;
+            let quanti = if n == 1 { tr("1 elemento").to_string() } else { tf("{} elementi", &[&n]) };
+            self.testo(tr("Ripiano"), r(sx, y - 5.0, 100.0, 20.0), 14.0, S, Sx, bianco(T1));
+            let wt = self.car.larghezza(tr("Ripiano"), 14.0, S);
+            self.testo(&quanti, r(sx + wt + 8.0, y - 4.0, 120.0, 20.0), 12.0, M, Sx, bianco(T2));
+            let hs = m.hover[HitId::RipSvuota as usize];
+            self.cerchio(dx - 11.0, y + 5.0, 13.0, bianco(0.08 + 0.10 * hs));
+            self.icona("trash", dx - 11.0, y + 5.0, 14.0, bianco(T2 + 0.35 * hs));
+            self.zona(ok, r(dx - 25.0, y - 9.0, 28.0, 28.0), HitId::RipSvuota);
+            if n > 1 {
+                let ht = m.hover[HitId::RipTutti as usize];
+                let q = r(dx - 146.0, y - 8.0, 114.0, 26.0);
+                self.pieno(q, 13.0, bianco(0.10 + 0.08 * ht));
+                self.icona("stack", q.left + 16.0, y + 5.0, 13.0, bianco(0.85));
+                self.testo(tr("Trascina tutti"), D2D_RECT_F { left: q.left + 28.0, ..q }, 11.5, S, Sx, bianco(T1));
+                self.zona(ok, q, HitId::RipTutti);
+            }
+
+            const LARGA: f32 = 96.0;
+            let passo = (dx - sx - LARGA) / (POSTI - 1) as f32;
+            for v in &d.ripiano {
+                let Some(t) = m.tessere.iter().find(|t| t.id == v.id) else { continue };
+                let pos = t.x.pos - m.rip_scroll.pos;
+                // Sfuma chi esce dai lati
+                let lato = if pos < 0.0 { 1.0 + pos } else { (POSTI as f32 - pos).min(1.0) };
+                if lato <= 0.01 {
+                    continue;
+                }
+                let q = r(sx + pos * passo, y + 25.0, LARGA, 133.0);
+                let posto = pos.round();
+                let mut hov = 0.0;
+                let mut via = None;
+                let mut premuto = 0.0;
+                if (0.0..POSTI as f32).contains(&posto) && (pos - posto).abs() < 0.25 {
+                    let s = posto as usize;
+                    let (id, x) = (HitId::RIPIANO[s], HitId::RIPIANO_VIA[s]);
+                    hov = m.hover[id as usize].max(m.hover[x as usize]);
+                    premuto = m.press[id as usize];
+                    via = Some(m.hover[x as usize]);
+                    self.zona(ok, q, id);
+                    self.zona(ok, r(q.right - 27.0, q.top + 1.0, 26.0, 26.0), x);
+                    if ok {
+                        self.ripiano_in_vista[s] = Some(v.id);
+                    }
+                }
+                let k = balzo(t.eta);
+                self.alfa = vis * lato * k.clamp(0.0, 1.0);
+                let mx = (q.left + q.right) * 0.5;
+                let scala = (0.6 + 0.4 * k).max(0.01) * (1.0 + 0.02 * hov - 0.05 * premuto);
+                self.attorno(mx, (q.top + q.bottom) * 0.5, scala, 0.0, || {
+                    self.tessera(q, 17.0, hov);
+                    let l = 62.0;
+                    let iy = q.top + 16.0 - 2.0 * hov;
+                    self.icona_app(&format!("file:{}", v.percorso), r(mx - l * 0.5, iy, l, l), [120, 130, 160], "file");
+                    let nome = D2D_RECT_F { left: q.left + 7.0, top: q.top + 85.0, right: q.right - 7.0, bottom: q.bottom - 8.0 };
+                    self.testo_in(&v.nome, nome, 11.5, M, Centro, true, bianco(0.90));
+                    if let Some(h) = via {
+                        self.icona("x-circle", q.right - 14.0, q.top + 14.0, 17.0, bianco((0.60 + 0.38 * h) * hov));
+                    }
+                });
+            }
+            // Barretta di scorrimento
+            if n > POSTI {
+                self.alfa = vis;
+                let (w, dentro) = (56.0, 56.0 * POSTI as f32 / n as f32);
+                let f = (m.rip_scroll.pos / (n - POSTI) as f32).clamp(0.0, 1.0);
+                self.pieno(r(cx - w * 0.5, y + 163.0, w, 3.0), 1.5, bianco(0.12));
+                self.pieno(r(cx - w * 0.5 + (w - dentro) * f, y + 163.0, dentro, 3.0), 1.5, bianco(0.55));
+            }
+        }
+
+        if n == 0 || sopra > 0.01 {
+            // Con dei file sul ripiano la zona di rilascio lascia il posto prima che tornino in vista
+            self.alfa = base * if n == 0 { 1.0 } else { ((sopra - 0.4) / 0.6).max(0.0) };
+            let g = 2.0 * sopra;
+            let q = r(sx + 1.0 - g, y - 3.0 - g, dx - sx - 2.0 + 2.0 * g, 166.0 + 2.0 * g);
+            self.pieno(q, 24.0, bianco(0.045 * (1.0 - sopra)));
+            self.pieno(q, 24.0, col(ACCENTO, 0.20 * sopra));
+            self.tratteggio(q, 24.0, -m.phase * 2.5 * sopra, 1.5, bianco(0.24 * (1.0 - sopra)));
+            self.tratteggio(q, 24.0, -m.phase * 2.5 * sopra, 2.0, col([90, 175, 255], 0.95 * sopra));
+            let salto = (m.phase * 2.2).sin() * 3.0 * sopra;
+            let iy = y + 56.0 + salto;
+            self.attorno(cx, iy, 1.0 + 0.14 * sopra, 0.0, || {
+                self.icona_piena("tray-arrow-down", cx, iy, 36.0, bianco(0.60 + 0.38 * sopra), 0.4 * sopra);
+            });
+            let titolo = if sopra > 0.5 || n > 0 { tr("Lascia qui") } else { tr("Trascina qui i file") };
+            self.testo(titolo, r(cx - 160.0, y + 88.0, 320.0, 22.0), 14.5, S, Centro, bianco(T1));
+            self.testo(tr("Restano a portata finché non li riprendi"), r(cx - 180.0, y + 110.0, 360.0, 20.0), 12.0, M, Centro, bianco(T2));
+        }
+        self.alfa = base;
+    }
+
+    /// Notifiche a pile, una per app.
+    fn notifiche(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        use crate::pile::{quando, ALTA, SPORGE, VISTA};
+        let n = d.notifications.items.len();
+        self.testo(tr("Notifiche"), r(sx, y - 5.0, 160.0, 20.0), 14.0, S, Sx, bianco(T1));
+        if n > 0 {
+            let wt = self.car.larghezza(tr("Notifiche"), 14.0, S);
+            self.testo(&n.to_string(), r(sx + wt + 8.0, y - 4.0, 60.0, 20.0), 12.0, M, Sx, bianco(T2));
+        }
+        for (i, (id, s)) in [
+            (HitId::NotifWinCenter, "arrow-square-out"),
+            (HitId::NotifClearAll, "trash"),
+            (HitId::Silenzio, if d.silenzio { "bell-slash+" } else { "bell-slash" }),
+        ].into_iter().enumerate() {
+            let x = dx - 11.0 - 32.0 * i as f32;
+            let (h, p) = (m.hover[id as usize], m.press[id as usize]);
+            let acceso = if id == HitId::Silenzio { m.interruttori[9].pos.clamp(0.0, 1.0) } else { 0.0 };
+            self.pulsante_tondo(x, y + 5.0, 13.0, h, p, bianco(0.08 + 0.10 * h), |se| {
+                se.cerchio(x, y + 5.0, 13.0, col(ACCENTO, 0.32 * acceso));
+                se.icona(s, x, y + 5.0, 14.0, bianco(T2 + 0.35 * h.max(acceso)));
+            });
+            self.zona(ok, r(x - 15.0, y - 10.0, 30.0, 30.0), id);
+        }
+        let base = self.alfa;
+        let vuoto = m.pile.schede.is_empty();
+        if vuoto {
+            let cx = (sx + dx) * 0.5;
+            self.icona(if d.silenzio { "bell-z" } else { "bell" }, cx, y + 74.0, 32.0, bianco(T3));
+            self.testo(tr("Tutto tranquillo"), r(cx - 120.0, y + 97.0, 240.0, 22.0), 14.0, S, Centro, bianco(T1));
+            self.testo(if d.silenzio { tr("Gli avvisi sono in silenzio") } else { tr("Qui trovi le notifiche, divise per app") }, r(cx - 160.0, y + 118.0, 320.0, 20.0), 12.0, M, Centro, bianco(T2));
+            return;
+        }
+        let vy = y + 24.0;
+        let scorso = m.notif_scroll.pos;
+        // Chi esce dal riquadro svanisce, invece di essere tagliato di netto
+        // In alto svanisce presto, per non passare sopra al titolo
+        let sfuma = |a: f32, b: f32| ((vy + VISTA + 1.0 - a) / (b - a)).min(1.0 - (vy - a) / 15.0).clamp(0.0, 1.0);
+        let mut slot = 0;
+        let piano = windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+        // Al contrario: quelle davanti coprono quelle dietro
+        for (i, s) in m.pile.schede.iter().enumerate().rev() {
+            let ry = vy + s.y.pos - scorso;
+            let vista = sfuma(ry, ry + ALTA);
+            // Un rimbalzo appena accennato, che non esce dai bordi
+            let k = balzo(s.eta);
+            let k = k.min(1.0 + (k - 1.0) * 0.25);
+            let presenza = s.vis.pos.clamp(0.0, 1.0);
+            let a = base * vista * if s.via { presenza * presenza * presenza } else { presenza } * k.clamp(0.0, 1.0);
+            if a < 0.01 {
+                continue;
+            }
+            let intera = s.intera.pos.clamp(0.0, 1.0);
+            let (cx, cy) = ((sx + dx) * 0.5, ry + ALTA * 0.5);
+            if intera < 0.98 {
+                // Nella pila si vede solo il bordo che sporge
+                let rientro = 11.0 * s.fondo.pos.max(0.0);
+                self.alfa = a * (1.0 - intera);
+                unsafe {
+                    self.rt.PushAxisAlignedClip(&r(sx, ry + ALTA - SPORGE + 0.5, dx - sx, SPORGE + 4.0), piano);
+                    let q = r(sx + rientro, ry, dx - sx - 2.0 * rientro, ALTA);
+                    self.pieno(q, 14.0, bianco(0.115 - 0.025 * s.fondo.pos));
+                    self.filo_di_luce(q, 14.0, 0.45);
+                    self.rt.PopAxisAlignedClip();
+                }
+            }
+            if intera < 0.02 {
+                continue;
+            }
+            let t3 = crate::t3::e_riga(s.n.id);
+            let mut via = 0.0;
+            let mut premuto = 0.0;
+            let q = r(sx, ry, dx - sx, ALTA);
+            if intera > 0.9 && !s.via && vista > 0.6 && slot < self.visible_notif_ids.len() {
+                let (id, x) = (HitId::NOTIFICA[slot], HitId::NOTIFICA_VIA[slot]);
+                (via, premuto) = (m.hover[x as usize], m.press[id as usize]);
+                self.zona(ok, D2D_RECT_F { top: q.top.max(vy), bottom: q.bottom.min(vy + VISTA), ..q }, id);
+                self.zona(ok && !t3, r(dx - 38.0, ry + 6.0, 34.0, 32.0), x);
+                if ok {
+                    self.visible_notif_ids[slot] = Some(s.n.id);
+                }
+                slot += 1;
+            }
+            self.alfa = a * intera;
+            // Le scritte compaiono quando la scheda è uscita da sotto quella davanti
+            let fuori = match i.checked_sub(1).map(|j| &m.pile.schede[j]) {
+                Some(p) if p.n.app_id == s.n.app_id && !p.via => ((s.y.pos - p.y.pos - 26.0) / 18.0).clamp(0.0, 1.0),
+                _ => 1.0,
+            };
+            let hov = s.hov;
+            let scala = (0.86 + 0.14 * k) * (0.96 + 0.04 * intera) * (1.0 + 0.006 * hov - 0.02 * premuto);
+            let sp = s.x.pos;
+            self.attorno(cx, cy, scala, 0.0, || self.tessera(r(sx + sp, ry, dx - sx, ALTA), 15.0, hov));
+            self.alfa *= fuori;
+            self.attorno(cx, cy, scala, 0.0, || {
+                let (sx, dx) = (sx + sp, dx + sp);
+                self.attorno(sx + 25.0, cy, 1.0 + 0.05 * hov, 0.0, || {
+                    self.icona_app(&s.n.app_id, r(sx + 9.0, cy - 16.0, 32.0, 32.0), s.n.app_accent_rgb, simbolo_app(&s.n.app_name));
+                });
+                if s.nuova {
+                    // Filo di luce sul fianco: arrivata da quando hai guardato l'ultima volta
+                    self.pieno(r(sx + 3.0, cy - 9.0, 2.6, 18.0), 1.3, col(ACCENTO, 1.0));
+                }
+                let pila = s.conta > 1;
+                let titolo = if s.n.title.is_empty() { &s.n.app_name } else { &s.n.title };
+                let fine = dx - if pila { 74.0 } else { 64.0 };
+                self.testo(titolo, D2D_RECT_F { left: sx + 52.0, top: ry + 5.0, right: fine, bottom: ry + 22.0 }, 12.5, S, Sx, bianco(T1));
+                self.testo(&s.n.body.replace('\n', " "), D2D_RECT_F { left: sx + 52.0, top: ry + 22.0, right: fine, bottom: ry + 39.0 }, 11.5, N, Sx, bianco(0.70));
+                let resta = if t3 { 1.0 } else { 1.0 - hov };
+                let (alto, basso) = if pila { (ry + 5.0, ry + 22.0) } else { (ry, ry + ALTA) };
+                self.testo(&quando(&s.n), D2D_RECT_F { left: dx - 76.0, top: alto, right: dx - 13.0, bottom: basso }, 11.0, M, Dx, bianco(if t3 { T2 } else { T3 } * resta));
+                if pila {
+                    let t = format!("+{}", s.conta - 1);
+                    let w = self.car.larghezza(&t, 10.5, S) + 22.0;
+                    let q = r(dx - 11.0 - w, ry + 23.0, w, 16.0);
+                    self.pieno(q, 8.0, bianco(0.14 * resta));
+                    self.testo(&t, D2D_RECT_F { left: q.left + 6.0, ..q }, 10.5, S, Sx, bianco(0.88 * resta));
+                    self.icona("caret-down!", q.right - 9.0, ry + 31.0, 8.0, bianco(0.8 * resta));
+                }
+                if !t3 {
+                    self.cerchio(dx - 21.0, cy, 11.0 * (0.6 + 0.4 * hov), bianco((0.10 + 0.14 * via) * hov));
+                    self.icona("x!", dx - 21.0, cy, 11.0, bianco((0.70 + 0.28 * via) * hov));
+                }
+            });
+        }
+        // Testata della pila aperta
+        if let Some(t) = &m.pile.testata {
+            let ry = vy + t.y.pos - scorso;
+            let v = t.vis.pos.clamp(0.0, 1.0);
+            // Compare quando la prima scheda le ha lasciato il posto
+            let sotto = m.pile.schede.iter().find(|s| s.n.app_id == t.n.app_id && !s.via).map_or(1.0, |s| ((s.y.pos - t.y.pos - 13.0) / 12.0).clamp(0.0, 1.0));
+            self.alfa = base * v * sotto * sfuma(ry, ry + 23.0);
+            let cy = ry + 11.0;
+            self.icona_app(&t.n.app_id, r(sx + 4.0, cy - 8.5, 17.0, 17.0), t.n.app_accent_rgb, simbolo_app(&t.n.app_name));
+            self.testo(&t.n.app_name, r(sx + 28.0, cy - 11.0, 180.0, 22.0), 12.5, S, Sx, bianco(T1));
+            let w = self.car.larghezza(&t.n.app_name, 12.5, S);
+            self.testo(&t.quante.to_string(), r(sx + 34.0 + w, cy - 11.0, 50.0, 22.0), 12.0, M, Sx, bianco(T2));
+            for (id, nome, simbolo, w, fine) in [(HitId::PilaVia, tr("Cancella"), "x!", 78.0, dx), (HitId::PilaChiudi, tr("Riduci"), "caret-up!", 68.0, dx - 84.0)] {
+                let (h, p) = (m.hover[id as usize], m.press[id as usize]);
+                let q = r(fine - w, cy - 11.0, w, 22.0);
+                self.attorno((q.left + q.right) * 0.5, cy, 1.0 + 0.03 * h - 0.08 * p, 0.0, || {
+                    self.pieno(q, 11.0, bianco(0.10 + 0.10 * h));
+                    self.icona(simbolo, q.left + 14.0, cy, 9.0, bianco(0.85));
+                    self.testo(nome, D2D_RECT_F { left: q.left + 24.0, ..q }, 11.0, S, Sx, bianco(0.92));
+                });
+                self.zona(ok && v > 0.8 && self.alfa > 0.5, q, id);
+            }
+        }
+        self.alfa = base;
+        let max = m.pile.scorrimento_massimo();
+        if max > 1.0 {
+            let h = VISTA * VISTA / (VISTA + max);
+            let f = (scorso / max).clamp(0.0, 1.0);
+            self.pieno(r(dx + 7.0, vy + (VISTA - h) * f, 3.0, h), 1.5, bianco(0.30));
+        }
+    }
+}

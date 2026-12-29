@@ -1,0 +1,2152 @@
+#![windows_subsystem = "windows"]
+
+mod agenti;
+mod animation;
+mod appunti;
+#[allow(non_snake_case)]
+mod avvisi;
+#[cfg(feature = "banco")]
+mod banco;
+mod batteria;
+mod caratteri;
+mod casa;
+mod eventi;
+mod finestra;
+mod gioco;
+mod gpu;
+mod icone;
+mod iconapp;
+mod lingua;
+mod luogo;
+mod monitors;
+mod notturna;
+mod pannelli;
+mod parole;
+mod pile;
+mod processi;
+mod renderer;
+mod ripiano;
+mod scorciatoia;
+mod state;
+mod t3;
+mod theme;
+mod voci;
+
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
+use std::time::Instant;
+
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CreateRoundRectRgn, EndPaint, EnumDisplaySettingsW, GetMonitorInfoW, SetWindowRgn, DEVMODEW, ENUM_CURRENT_SETTINGS, MonitorFromWindow, MONITORINFO,
+    MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, ResetEvent, SetEvent, SetThreadPriority, WaitForSingleObject,
+    INFINITE, THREAD_PRIORITY_ABOVE_NORMAL,
+};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
+    GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW,
+    SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_TRANSPARENT, LoadCursorW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_VISIBLE,
+};
+
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+
+use animation::{HitId, MotionState, TransientHudKind};
+use lingua::tr;
+use renderer::{screen_center_x, Renderer};
+use state::{ActiveTab, AppConfig, BackendCommand, GlassTheme, NotchStyle, Prestazioni, SharedData, TrayMenuEvent};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+const WM_TRAY: u32 = WM_APP + 1;
+
+const WM_FOTOGRAMMA: u32 = WM_APP + 2;
+const WM_SVEGLIA: u32 = WM_APP + 3;
+/// Sono cambiate le impostazioni
+const WM_APPLICA: u32 = WM_APP + 4;
+/// Da un secondo avvio del programma: mostra le impostazioni
+const WM_FINESTRA: u32 = WM_APP + 5;
+const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
+
+const TIMER_TICK: usize = 2;
+
+const HOVER_DWELL_MS: u128 = 95;
+/// Di quanto sale la finestra per sparire sopra il bordo quando si gioca.
+const SALITA: f32 = 64.0;
+const LEAVE_GRACE_MS: u128 = 190;
+
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+
+/// Finestra che riceve mouse e messaggi (invisibile) e finestra che mostra il vetro (attraversata dai clic).
+static COMANDI: AtomicIsize = AtomicIsize::new(0);
+static VISTA: AtomicIsize = AtomicIsize::new(0);
+static IN_CODA: AtomicBool = AtomicBool::new(false);
+static CORSA: AtomicIsize = AtomicIsize::new(0);
+/// Consumare meno conta più della fluidità: scelto dall'utente, o portatile a batteria
+pub static RISPARMIA: AtomicBool = AtomicBool::new(false);
+
+fn vista() -> HWND {
+    HWND(VISTA.load(Ordering::Relaxed) as *mut _)
+}
+
+/// Dai thread di lavoro: è cambiato qualcosa da mostrare subito.
+pub fn sveglia() {
+    let h = COMANDI.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_SVEGLIA, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Cambia le impostazioni, le scrive su disco e le rende vere. Da qualsiasi thread.
+pub fn cambia_config(data: &SharedData, cmd_tx: &Sender<BackendCommand>, f: impl FnOnce(&mut AppConfig)) {
+    if let Ok(mut g) = data.lock() {
+        f(&mut g.config);
+        if !g.config.appunti {
+            g.appunti.clear();
+        }
+    }
+    let _ = cmd_tx.send(BackendCommand::SalvaConfig);
+    let h = COMANDI.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_APPLICA, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Un istante passato. Appena acceso il PC l'orologio parte da zero e la sottrazione da sola si romperebbe.
+pub fn fa(quanto: std::time::Duration) -> Instant {
+    let ora = Instant::now();
+    ora.checked_sub(quanto).unwrap_or(ora)
+}
+
+fn a_batteria() -> bool {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).is_ok() && s.ACLineStatus == 0 }
+}
+
+fn decidi_risparmio(p: Prestazioni) {
+    let si = match p {
+        Prestazioni::Auto => a_batteria(),
+        Prestazioni::Fluida => false,
+        Prestazioni::Risparmio => true,
+    };
+    RISPARMIA.store(si, Ordering::Relaxed);
+}
+
+thread_local! {
+    /// Le impostazioni già in vigore: serve a rifare solo ciò che è cambiato
+    static IN_VIGORE: RefCell<Option<AppConfig>> = const { RefCell::new(None) };
+}
+
+/// Rende vere le impostazioni appena cambiate. Lo stato resta libero: certe chiamate di Windows rientrano nella finestra.
+unsafe fn applica(hwnd: HWND) {
+    let Some((data, cfg, nascosto)) = UI.with(|c| {
+        let g = c.try_borrow().ok()?;
+        let ui = g.as_ref()?;
+        let cfg = ui.data.lock().ok()?.config.clone();
+        Some((ui.data.clone(), cfg, ui.user_hidden || ui.fullscreen_hidden))
+    }) else {
+        return;
+    };
+    let prima = IN_VIGORE.with(|c| c.borrow_mut().replace(cfg.clone()));
+    let cambia = |f: fn(&AppConfig) -> i64| prima.as_ref().map(f) != Some(f(&cfg));
+    lingua::imposta(cfg.lingua);
+    lingua::usa_fahrenheit(cfg.fahrenheit);
+    animation::animazioni(cfg.animazioni);
+    monitors::ORE12.store(cfg.ore12, Ordering::Relaxed);
+    if let Ok(mut g) = data.lock() {
+        (g.clock_hhmm, g.date_short) = monitors::read_clock();
+    }
+    decidi_risparmio(cfg.prestazioni);
+    if cambia(|c| c.scorciatoia as i64) {
+        scorciatoia::registra(hwnd, cfg.scorciatoia);
+    }
+    if cambia(|c| c.lingua as i64) {
+        monitors::tray_remove(hwnd);
+        monitors::tray_add(hwnd, WM_TRAY);
+    }
+    if prima.is_some() {
+        if cambia(|c| c.scala as i64) {
+            apply_recenter_and_resize(GetDpiForWindow(hwnd));
+        }
+        if cambia(|c| c.capturable as i64) && !nascosto {
+            run_deferred_window_op(hwnd, DeferredWindowOp::SetCaptureExclusion(!cfg.capturable));
+        }
+    }
+    UI.with(|c| {
+        if let Ok(mut g) = c.try_borrow_mut() {
+            if let Some(ui) = g.as_mut() {
+                ui.clic = cfg.apri_con_clic;
+                ui.vetro_vivo = cfg.vetro_vivo;
+                ui.sync_backdrop_active();
+                ui.ensure_anim_timer();
+            }
+        }
+    });
+}
+
+/// Dalla scorciatoia: apre il pannello o lo chiude, ovunque sia il mouse.
+unsafe fn apri_o_chiudi(hwnd: HWND) {
+    let op = UI.with(|c| {
+        let mut g = c.try_borrow_mut().ok()?;
+        let ui = g.as_mut()?;
+        if ui.in_gioco {
+            return None;
+        }
+        let fissato = ui.data.lock().map(|g| g.config.pinned).unwrap_or(false);
+        (ui.hover_dwell_since, ui.leave_grace_since) = (None, None);
+        if ui.is_expanded(fissato) && !ui.user_hidden {
+            ui.expanded_hover = false;
+            if fissato {
+                ui.cambia_config(|c| c.pinned = false);
+            }
+        } else {
+            ui.expanded_hover = true;
+        }
+        ui.ensure_anim_timer();
+        ui.user_hidden.then(|| ui.handle_tray_event(TrayMenuEvent::ToggleVisible))
+    });
+    if let Some(op) = op {
+        run_deferred_window_op(hwnd, op);
+    }
+}
+
+fn apri_impostazioni(benvenuto: bool) {
+    let d = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| (ui.data.clone(), ui.cmd_tx.clone()))));
+    if let Some((data, cmd)) = d {
+        finestra::apri(data, cmd, benvenuto);
+    }
+}
+
+/// Un messaggio per ogni aggiornamento del monitor, solo mentre `CORSA` è attivo. Mai più di uno in coda.
+fn avvia_metronomo(hwnd: HWND) {
+    let h = hwnd.0 as isize;
+    unsafe {
+        let ev = CreateEventW(None, true, false, None).expect("evento");
+        CORSA.store(ev.0 as isize, Ordering::Relaxed);
+    }
+    std::thread::spawn(move || unsafe {
+        let ev = HANDLE(CORSA.load(Ordering::Relaxed) as *mut _);
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+        loop {
+            WaitForSingleObject(ev, INFINITE);
+            if DCompositionWaitForCompositorClock(None, 100) != 0 {
+                std::thread::sleep(std::time::Duration::from_millis(4));
+            }
+            if !IN_CODA.swap(true, Ordering::AcqRel) {
+                let _ = PostMessageW(HWND(h as *mut _), WM_FOTOGRAMMA, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+}
+
+fn metronomo(attivo: bool) {
+    let ev = HANDLE(CORSA.load(Ordering::Relaxed) as *mut _);
+    unsafe {
+        let _ = if attivo { SetEvent(ev) } else { ResetEvent(ev) };
+    }
+}
+
+pub enum Trascina {
+    Entra,
+    Muove,
+    Esce,
+    Lascia,
+}
+
+/// Dal ripiano: dei file di un altro programma passano sopra il notch. Il punto è in pixel dello schermo.
+pub fn trascina(cosa: Trascina, x: i32, y: i32) {
+    UI.with(|cell| {
+        let Ok(mut guard) = cell.try_borrow_mut() else { return };
+        let Some(ui) = guard.as_mut() else { return };
+        let (mx, my) = ((x - ui.win_x) as f32 / ui.renderer.scale, (y - ui.win_y) as f32 / ui.renderer.scale);
+        match cosa {
+            Trascina::Entra => {
+                if ui.tab != ActiveTab::File {
+                    ui.tab_prima = Some(ui.tab);
+                }
+                ui.tab = ActiveTab::File;
+                ui.notif_panel_open = false;
+                ui.motion.trascina = true;
+                ui.motion.set_cursor(mx, my, true);
+                ui.expanded_hover = true;
+                ui.leave_grace_since = None;
+                ui.hover_dwell_since = None;
+            }
+            Trascina::Muove => ui.motion.set_cursor(mx, my, true),
+            Trascina::Esce => {
+                ui.motion.trascina = false;
+                ui.motion.set_cursor(0.0, 0.0, false);
+                if let Some(t) = ui.tab_prima.take() {
+                    ui.tab = t;
+                }
+                ui.leave_grace_since = Some(Instant::now());
+            }
+            Trascina::Lascia => {
+                ui.motion.trascina = false;
+                ui.tab_prima = None;
+                ui.motion.onda_da(mx, my, 1.0);
+                // Il tempo di vedere i file arrivare; se il mouse resta sopra, rimane aperto
+                ui.leave_grace_since = Some(Instant::now() + std::time::Duration::from_millis(1500));
+            }
+        }
+        ui.ensure_anim_timer();
+    });
+}
+
+/// Posizione del cursore nelle coordinate del disegno, qualunque sia la finestra che riceve il messaggio.
+fn mouse_dip(ui: &UiState) -> (f32, f32) {
+    let p = unsafe { GetMessagePos() };
+    let (x, y) = ((p & 0xFFFF) as i16 as i32, (p >> 16) as i16 as i32);
+    ((x - ui.win_x) as f32 / ui.renderer.scale, (y - ui.win_y) as f32 / ui.renderer.scale)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DragMode {
+    None,
+    CcVolume,
+    MediaVolume,
+    Brightness,
+    MicVolume,
+    AppVolume(usize, u32),
+    Scrubber,
+}
+
+struct UiState {
+    hwnd: HWND,
+    win_x: i32,
+    win_y: i32,
+    renderer: Renderer,
+    motion: MotionState,
+    data: SharedData,
+    cmd_tx: Sender<BackendCommand>,
+    tab: ActiveTab,
+    notif_panel_open: bool,
+    mixer_open: bool,
+    last_mouse_dip: (f32, f32),
+    last_present: Instant,
+    cursor_inside: bool,
+    hover_dwell_since: Option<Instant>,
+    leave_grace_since: Option<Instant>,
+    expanded_hover: bool,
+    user_hidden: bool,
+    /// C'è un gioco davanti: la finestra si mostra solo mentre passa un avviso
+    in_gioco: bool,
+    fullscreen_hidden: bool,
+    anim_timer_on: bool,
+    /// Aggiornamenti del monitor da saltare fra un disegno e l'altro
+    lento: u8,
+    saltati: u8,
+    area: RECT,
+    firma: String,
+    /// Ultimo arrivo già segnato come letto
+    segnate: u64,
+    hovered_hit: Option<HitId>,
+    drag_mode: DragMode,
+    /// File premuto sul ripiano: se il mouse si muove parte il trascinamento, altrimenti è un clic
+    presa: Option<(HitId, f32, f32)>,
+    /// Scheda da ripristinare se il trascinamento se ne va senza lasciare niente
+    tab_prima: Option<ActiveTab>,
+    vol_override: Option<f32>,
+    bright_override: Option<f32>,
+    mic_override: Option<f32>,
+    app_vol_override: Option<(u32, f32)>,
+    scrub_override: Option<f32>,
+    last_affinity_reset_seq: u64,
+    affinity_reset_attempts: u8,
+    /// Il pannello si apre solo con un clic
+    clic: bool,
+    vetro_vivo: bool,
+}
+
+thread_local! {
+    static UI: RefCell<Option<UiState>> = const { RefCell::new(None) };
+}
+
+fn is_foreground_fullscreen(self_hwnd: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || fg == self_hwnd {
+            return false;
+        }
+        let mut cls = [0u16; 64];
+        let len = GetClassNameW(fg, &mut cls);
+        if len > 0 {
+            let name = String::from_utf16_lossy(&cls[..len as usize]);
+            if name == "Progman"
+                || name == "WorkerW"
+                || name == "Shell_TrayWnd"
+                || name == "XamlExplorerHostIslandWindow"
+            {
+                return false;
+            }
+        }
+        let mut wr = RECT::default();
+        if GetWindowRect(fg, &mut wr).is_err() {
+            return false;
+        }
+        let hmon = MonitorFromWindow(fg, MONITOR_DEFAULTTOPRIMARY);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(hmon, &mut mi).as_bool() {
+            return false;
+        }
+        let mr = mi.rcMonitor;
+        wr.left <= mr.left && wr.top <= mr.top && wr.right >= mr.right && wr.bottom >= mr.bottom
+    }
+}
+
+enum DeferredWindowOp {
+    None,
+    Show(bool, bool), // (visible, exclude_from_capture)
+    SetCaptureExclusion(bool),
+    Destroy,
+    RestartAndDestroy,
+}
+
+/// Safely hide/show a layered notch window with `WDA_EXCLUDEFROMCAPTURE`.
+/// Clears display affinity BEFORE `SW_HIDE` and re-applies it AFTER `SW_SHOWNOACTIVATE`
+/// to prevent the Windows 11 DWM bug where a hidden+reshown window falls back to solid-black
+/// `WDA_MONITOR` capture masking (turning the live glass backdrop opaque dark).
+unsafe fn set_window_visible_safe(hwnd: HWND, visible: bool, exclude_from_capture: bool, clic: bool) {
+    let v = vista();
+    if !visible {
+        monitors::set_capture_exclusion(v, false);
+        let _ = ShowWindow(v, SW_HIDE);
+        let _ = ShowWindow(hwnd, SW_HIDE);
+    } else {
+        let _ = ShowWindow(v, SW_SHOWNOACTIVATE);
+        if clic {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        monitors::set_capture_exclusion(v, false);
+        if exclude_from_capture {
+            monitors::set_capture_exclusion(v, true);
+        }
+    }
+}
+
+/// Resets DWM capture exclusion affinity on a visible window (optionally cycling visibility
+/// if DWM still stubbornly masks the window rect solid black after a fullscreen game).
+unsafe fn reset_dwm_capture_affinity(exclude_from_capture: bool, cycle_visibility: bool) {
+    let v = vista();
+    monitors::set_capture_exclusion(v, false);
+    if cycle_visibility {
+        let _ = ShowWindow(v, SW_HIDE);
+        let _ = DwmFlush();
+        let _ = ShowWindow(v, SW_SHOWNOACTIVATE);
+    }
+    if exclude_from_capture {
+        monitors::set_capture_exclusion(v, true);
+    }
+}
+
+/// I programmi si contano solo mentre si guarda la scheda Sistema.
+fn guarda_sistema(ui: &UiState, aperto: bool) -> bool {
+    aperto && ui.tab == ActiveTab::Monitor && !ui.notif_panel_open && !ui.user_hidden && !ui.fullscreen_hidden
+}
+
+impl UiState {
+    /// Cambia un'impostazione e la scrive su disco.
+    fn cambia_config(&mut self, f: impl FnOnce(&mut AppConfig)) {
+        cambia_config(&self.data, &self.cmd_tx, f);
+    }
+
+    /// Un giro del selettore dei minuti. Mentre il conto corre non si tocca.
+    fn gira_durata(&mut self, passi: i32) {
+        let t = self.data.lock().map(|g| g.timer.clone()).unwrap_or_default();
+        if t.running || passi == 0 {
+            return;
+        }
+        let i = (animation::posto_durata(t.total_secs) as i32 + passi).clamp(0, animation::DURATE as i32 - 1);
+        let secs = animation::minuti(i as usize) * 60;
+        // Subito qui: con la rotella arrivano più passi prima che il timer risponda
+        if let Ok(mut g) = self.data.lock() {
+            (g.timer.total_secs, g.timer.remaining_secs) = (secs, secs);
+        }
+        let _ = self.cmd_tx.send(BackendCommand::TimerSetPreset(secs));
+    }
+
+    /// Clic sulla bolla: porta dritti alla cosa se è una sola, altrimenti apre l'elenco.
+    fn clic_bolla(&mut self) {
+        use animation::Satellite;
+        let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
+        let nuove: Vec<u64> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.id).collect();
+        match self.motion.satellite {
+            Satellite::T3 if d.t3.len() == 1 => {
+                if let Some(l) = t3::collegamento(&d.t3[0].thread) {
+                    let _ = self.cmd_tx.send(BackendCommand::Apri(l));
+                }
+                return;
+            }
+            Satellite::Notifiche if nuove.len() > 1 => {
+                // Tutte della stessa app: la sua pila si apre già
+                let mut app: Vec<&str> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.app_id.as_str()).collect();
+                app.dedup();
+                self.motion.pile.aperta = (app.len() == 1).then(|| app[0].to_string());
+                self.apri_notifiche();
+            }
+            Satellite::Notifiche if nuove.len() == 1 => {
+                let _ = self.cmd_tx.send(BackendCommand::ActivateNotificationApp(nuove[0]));
+                return;
+            }
+            Satellite::Timer | Satellite::File => {
+                self.notif_panel_open = false;
+                self.tab = if self.motion.satellite == Satellite::Timer { ActiveTab::Timer } else { ActiveTab::File };
+            }
+            _ => self.apri_notifiche(),
+        }
+        self.expanded_hover = true;
+    }
+
+    fn apri_notifiche(&mut self) {
+        self.notif_panel_open = true;
+        self.motion.notif_scroll.snap(0.0);
+        let _ = self.cmd_tx.send(BackendCommand::MarkNotificationsRead);
+    }
+
+    fn is_expanded(&self, pinned: bool) -> bool {
+        !self.in_gioco && (pinned || self.motion.trascina || self.expanded_hover || self.drag_mode != DragMode::None)
+    }
+
+    /// I file che corrispondono al punto premuto sul ripiano.
+    fn presi(&self, id: HitId) -> Vec<ripiano::Voce> {
+        let voci = self.data.lock().map(|g| g.ripiano.clone()).unwrap_or_default();
+        if id == HitId::RipTutti {
+            return voci;
+        }
+        let posto = HitId::RIPIANO.iter().position(|h| *h == id);
+        let cercato = posto.and_then(|s| self.renderer.ripiano_in_vista[s]);
+        voci.into_iter().filter(|v| Some(v.id) == cercato).collect()
+    }
+
+    /// Fa partire i fotogrammi, uno per aggiornamento del monitor. Da fermo non gira nulla.
+    fn ensure_anim_timer(&mut self) {
+        if !self.anim_timer_on {
+            self.motion.reset_clock();
+            self.anim_timer_on = true;
+            self.saltati = 0;
+            metronomo(true);
+        }
+    }
+
+    fn stop_anim_timer_if_idle(&mut self, should_run: bool) {
+        if !should_run && self.anim_timer_on {
+            metronomo(false);
+            self.anim_timer_on = false;
+        }
+    }
+
+    /// Battito del monitor. Quando si muove poco se ne salta qualcuno: vedi `da_saltare`.
+    fn battito(&mut self) {
+        if self.saltati < self.lento {
+            self.saltati += 1;
+            return;
+        }
+        self.saltati = 0;
+        #[cfg(feature = "banco")]
+        let t0 = Instant::now();
+        self.tick_and_present();
+        #[cfg(feature = "banco")]
+        banco::vivo_fotogramma(t0, self.anim_timer_on, self.lento > 0);
+    }
+
+    /// Sposta la finestra dei clic sulle forme di arrivo.
+    fn aggiorna_area(&mut self) {
+        let a = self.renderer.area;
+        let s = self.renderer.scale;
+        let q = RECT {
+            left: self.win_x + (a.left * s) as i32,
+            top: self.win_y,
+            right: self.win_x + (a.right * s).ceil() as i32,
+            bottom: self.win_y + (a.bottom * s).ceil() as i32,
+        };
+        if q != self.area {
+            self.area = q;
+            let (w, h) = (q.right - q.left, q.bottom - q.top);
+            unsafe {
+                let raggio = (h).min((60.0 * s) as i32);
+                let _ = SetWindowRgn(self.hwnd, CreateRoundRectRgn(0, -raggio, w + 1, h + 1, raggio, raggio), false);
+                let _ = SetWindowPos(self.hwnd, HWND_TOPMOST, q.left, q.top, w, h, SWP_NOACTIVATE);
+            }
+        }
+    }
+
+    fn send_backdrop_region(&self) {
+        let (pw, ph) = self.renderer.phys_size();
+        let _ = self.cmd_tx.send(BackendCommand::SetBackdropRegion {
+            x: self.win_x,
+            y: self.win_y,
+            w: pw.max(1) as u32,
+            h: ph.max(1) as u32,
+        });
+    }
+
+    fn sync_backdrop_active(&self) {
+        // In gioco niente cattura dello schermo: il vetro diventa scuro e non pesa sui fotogrammi
+        let active = self.vetro_vivo && !self.user_hidden && !self.in_gioco;
+        let _ = self.cmd_tx.send(BackendCommand::SetBackdropActive(active));
+    }
+
+    fn tick_and_present(&mut self) {
+        let now = Instant::now();
+        if let Some(dwell) = self.hover_dwell_since {
+            // While a live Notification Popup Banner is showing, let user hover/read it without auto-forcing full dashboard!
+            if self.motion.avviso_cliccabile() {
+                self.hover_dwell_since = None;
+            } else if now.duration_since(dwell).as_millis() >= HOVER_DWELL_MS {
+                self.hover_dwell_since = None;
+                self.expanded_hover = true;
+            }
+        }
+        if self.drag_mode == DragMode::None {
+            if let Some(grace) = self.leave_grace_since {
+                if now.duration_since(grace).as_millis() >= LEAVE_GRACE_MS {
+                    self.leave_grace_since = None;
+                    self.expanded_hover = false;
+                    self.hovered_hit = None;
+                }
+            }
+        } else {
+            self.leave_grace_since = None;
+        }
+
+        let snapshot = self.data.lock().map(|g| g.clone()).unwrap_or_default();
+        let expanded = self.is_expanded(snapshot.config.pinned);
+        if !expanded && self.motion.expand_t.pos < 0.02 {
+            // La prossima volta si riparte dalle schede, non da dove si era finiti
+            self.notif_panel_open = false;
+            if self.tab == ActiveTab::Impostazioni {
+                self.tab = self.motion.prev_tab;
+            }
+            if snapshot.config.schede.casa {
+                self.tab = ActiveTab::Casa;
+            }
+            if !snapshot.config.mostra(self.tab) {
+                self.tab = ActiveTab::ControlCenter;
+            }
+        }
+        // Arrivate con l'elenco aperto: sono già sotto gli occhi
+        let seq = snapshot.notifications.latest_seq;
+        if expanded && self.notif_panel_open && snapshot.notifications.unread_count > 0 && self.segnate != seq {
+            self.segnate = seq;
+            let _ = self.cmd_tx.send(BackendCommand::MarkNotificationsRead);
+        }
+        let posto = self.hovered_hit.and_then(|h| HitId::NOTIFICA.iter().chain(&HitId::NOTIFICA_VIA).position(|x| *x == h));
+        self.motion.sopra = posto.and_then(|p| self.renderer.visible_notif_ids[p % animation::SLOT]);
+
+        let dragging_vol = matches!(self.drag_mode, DragMode::CcVolume | DragMode::MediaVolume);
+        let dragging_bright = self.drag_mode == DragMode::Brightness;
+        let dragging_mic = self.drag_mode == DragMode::MicVolume;
+
+        self.motion.sync_targets(
+            expanded,
+            self.tab,
+            self.notif_panel_open,
+            self.mixer_open,
+            dragging_vol,
+            dragging_bright,
+            dragging_mic,
+            &snapshot,
+            self.scrub_override,
+            self.vol_override,
+            self.bright_override,
+            self.mic_override,
+        );
+        self.motion
+            .step(self.hovered_hit, self.cursor_inside, &snapshot);
+
+        if !self.user_hidden && !self.fullscreen_hidden {
+            self.renderer.render_and_present(
+                self.win_x,
+                self.win_y - (self.motion.su.pos.max(0.0) * SALITA * self.renderer.scale) as i32,
+                self.tab,
+                self.notif_panel_open,
+                self.mixer_open,
+                self.app_vol_override,
+                &self.motion,
+                &snapshot,
+            );
+            self.last_present = now;
+            self.aggiorna_area();
+        }
+
+        let pending_timers = self.hover_dwell_since.is_some()
+            || self.leave_grace_since.is_some()
+            || self.drag_mode != DragMode::None;
+        let keep_running = !self.user_hidden
+            && !self.fullscreen_hidden
+            && (pending_timers || self.motion.is_animating(&snapshot));
+        self.lento = if pending_timers || self.cursor_inside { 0 } else { self.motion.da_saltare(&snapshot).max(self.in_gioco as u8) };
+        if RISPARMIA.load(Ordering::Relaxed) {
+            self.lento = self.lento.max(animation::passo_risparmio());
+        }
+        processi::guarda(guarda_sistema(self, expanded));
+        self.stop_anim_timer_if_idle(keep_running);
+    }
+
+    fn update_slider_drag(&mut self, x_dip: f32, commit: bool) {
+        match self.drag_mode {
+            DragMode::CcVolume => {
+                if let Some(r) = self.renderer.cc_vol_slider_rect {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    self.vol_override = if commit { None } else { Some(ratio) };
+                    let _ = self.cmd_tx.send(BackendCommand::SetVolume(ratio));
+                }
+            }
+            DragMode::MediaVolume => {
+                if let Some(r) = self.renderer.vol_slider_rect {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    self.vol_override = if commit { None } else { Some(ratio) };
+                    let _ = self.cmd_tx.send(BackendCommand::SetVolume(ratio));
+                }
+            }
+            DragMode::Brightness => {
+                if let Some(r) = self.renderer.cc_bright_slider_rect {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    self.bright_override = if commit { None } else { Some(ratio) };
+                    let _ = self.cmd_tx.send(BackendCommand::SetBrightness(ratio));
+                }
+            }
+            DragMode::MicVolume => {
+                if let Some(r) = self.renderer.cc_mic_slider_rect {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    self.mic_override = if commit { None } else { Some(ratio) };
+                    let _ = self.cmd_tx.send(BackendCommand::SetMicVolume(ratio));
+                }
+            }
+            DragMode::AppVolume(slot, pid) => {
+                if let Some(Some((_, r))) = self.renderer.cc_app_slider_rects.get(slot) {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    self.app_vol_override = if commit { None } else { Some((pid, ratio)) };
+                    let _ = self.cmd_tx.send(BackendCommand::SetAppVolume(pid, ratio));
+                }
+            }
+            DragMode::Scrubber => {
+                if let Some(r) = self.renderer.scrubber_rect {
+                    let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
+                    if commit {
+                        self.scrub_override = None;
+                        let _ = self.cmd_tx.send(BackendCommand::MediaSeekRatio(ratio));
+                    } else {
+                        self.scrub_override = Some(ratio);
+                    }
+                }
+            }
+            DragMode::None => {}
+        }
+    }
+
+    fn handle_tray_event(&mut self, ev: TrayMenuEvent) -> DeferredWindowOp {
+        match ev {
+            TrayMenuEvent::ToggleVisible => {
+                self.user_hidden = !self.user_hidden;
+                let exclude = self
+                    .data
+                    .lock()
+                    .map(|g| !g.config.capturable)
+                    .unwrap_or(true);
+                if self.user_hidden {
+                    self.sync_backdrop_active();
+                    self.stop_anim_timer_if_idle(false);
+                }
+                DeferredWindowOp::Show(!self.user_hidden, exclude)
+            }
+            TrayMenuEvent::TogglePin => {
+                let cur_pin = self
+                    .data
+                    .lock()
+                    .map(|g| g.config.pinned)
+                    .unwrap_or(false);
+                let next_pin = !cur_pin;
+                if let Ok(mut g) = self.data.lock() {
+                    g.config.pinned = next_pin;
+                }
+                let _ = self.cmd_tx.send(BackendCommand::SetPinned(next_pin));
+                self.ensure_anim_timer();
+                self.tick_and_present();
+                DeferredWindowOp::None
+            }
+            // Lo stato è occupato: la finestra si apre al prossimo messaggio
+            TrayMenuEvent::Impostazioni => {
+                unsafe {
+                    let _ = PostMessageW(self.hwnd, WM_FINESTRA, WPARAM(0), LPARAM(0));
+                }
+                DeferredWindowOp::None
+            }
+            TrayMenuEvent::Restart => DeferredWindowOp::RestartAndDestroy,
+            TrayMenuEvent::Exit => DeferredWindowOp::Destroy,
+        }
+    }
+
+    fn prepare_recenter_and_resize(&mut self, dpi: u32) -> (i32, i32, i32, i32) {
+        let scala = self.data.lock().map(|g| g.config.scala).unwrap_or(100);
+        self.renderer.update_dpi(dpi_scelti(dpi, scala));
+        let (pw, ph) = self.renderer.phys_size();
+        self.win_x = screen_center_x(pw);
+        self.win_y = 0;
+        self.send_backdrop_region();
+        (self.win_x, self.win_y, pw, ph)
+    }
+}
+
+unsafe fn run_deferred_window_op(hwnd: HWND, op: DeferredWindowOp) {
+    match op {
+        DeferredWindowOp::None => {}
+        DeferredWindowOp::Show(visible, exclude) => {
+            set_window_visible_safe(hwnd, visible, exclude, true);
+            if visible {
+                UI.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(ui) = guard.as_mut() {
+                            ui.sync_backdrop_active();
+                            let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                        }
+                    }
+                });
+            }
+        }
+        DeferredWindowOp::SetCaptureExclusion(exclude) => {
+            monitors::set_capture_exclusion(vista(), false);
+            if exclude {
+                monitors::set_capture_exclusion(vista(), true);
+            }
+            UI.with(|cell| {
+                if let Ok(guard) = cell.try_borrow() {
+                    if let Some(ui) = guard.as_ref() {
+                        let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                    }
+                }
+            });
+        }
+        DeferredWindowOp::RestartAndDestroy => {
+            monitors::restart_self();
+            let _ = DestroyWindow(hwnd);
+        }
+        DeferredWindowOp::Destroy => {
+            let _ = DestroyWindow(hwnd);
+        }
+    }
+}
+
+/// La dimensione scelta nelle impostazioni si somma a quella di Windows.
+fn dpi_scelti(dpi: u32, scala: u32) -> f32 {
+    dpi.max(96) as f32 * scala as f32 / 100.0
+}
+
+unsafe fn apply_recenter_and_resize(dpi: u32) {
+    let info = UI.with(|cell| {
+        cell.try_borrow_mut().ok().and_then(|mut g| {
+            g.as_mut().map(|ui| {
+                let r = ui.prepare_recenter_and_resize(dpi);
+                let visible = !ui.user_hidden && !ui.fullscreen_hidden;
+                let exclude = ui
+                    .data
+                    .lock()
+                    .map(|d| !d.config.capturable)
+                    .unwrap_or(true);
+                (r, visible, exclude)
+            })
+        })
+    });
+    if let Some(((win_x, win_y, pw, ph), visible, exclude)) = info {
+        let _ = SetWindowPos(vista(), HWND_TOPMOST, win_x, win_y, pw, ph, SWP_NOACTIVATE);
+        aggiorna_periodo();
+        if visible {
+            reset_dwm_capture_affinity(exclude, false);
+        }
+        UI.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(ui) = guard.as_mut() {
+                    let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                    ui.ensure_anim_timer();
+                    ui.tick_and_present();
+                }
+            }
+        });
+    }
+}
+
+unsafe fn show_tray_menu_and_handle(hwnd: HWND) {
+    // Snapshot state and release UI borrow BEFORE TrackPopupMenu pumps modal messages!
+    let snapshot = UI.with(|cell| {
+        cell.try_borrow().ok().and_then(|guard| {
+            guard.as_ref().map(|ui| {
+                let cfg = ui.data.lock().map(|g| g.config.clone()).unwrap_or_default();
+                (ui.user_hidden, cfg)
+            })
+        })
+    });
+    if let Some((user_hidden, cfg)) = snapshot {
+        if let Some(ev) = monitors::tray_context_menu(hwnd, user_hidden, &cfg) {
+            let op = UI.with(|cell| {
+                cell.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().map(|ui| ui.handle_tray_event(ev)))
+                    .unwrap_or(DeferredWindowOp::None)
+            });
+            run_deferred_window_op(hwnd, op);
+        }
+    }
+}
+
+unsafe extern "system" fn proc_vista(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, m, w, l)
+}
+
+/// Periodo di aggiornamento del monitor, per avanzare le molle a passi regolari.
+fn aggiorna_periodo() {
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    let hz = unsafe {
+        if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 60 }
+    };
+    animation::imposta_periodo(1.0 / hz.clamp(30, 500) as f32);
+}
+
+/// Riassunto di ciò che si vede da fermi: se non cambia, non si ridisegna.
+fn firma(d: &state::AppData, aperto: bool) -> String {
+    let base = format!(
+        "{}|{}|{}|{}|{:?}|{:?}|{}|{}|{:?}|{:?}",
+        d.clock_hhmm, voci::scritto(&voci::fila(d)), d.notifications.unread_count, d.media.playing,
+        d.config.style, d.config.glass_theme, d.config.pinned, d.timer.running, d.in_uso, parole::adesso(d),
+    );
+    let t3: String = d.t3.iter().map(|l| format!("{}{}", l.thread, l.aspetta)).collect();
+    let base = format!("{base}|{t3}|{:?}|{}|{}", d.notturna, d.silenzio, d.sveglio);
+    if !aperto {
+        return base;
+    }
+    // Con l'elenco aperto scorre anche il tempo delle conversazioni
+    let ora = if d.t3.is_empty() { 0 } else { t3::adesso() };
+    format!(
+        "{base}|{ora}|{}|{}|{:?}|{}|{}|{:.1}|{:.1}|{:.1}|{}|{}|{}|{}|{:.2}|{}|{:.2}|{}",
+        d.gpu.temp_c, d.weather.temp_c, d.cpu_temp, d.cpu_pct, d.gpu.util_pct, d.ram_used_gb, d.net_down_mbps, d.net_up_mbps, d.media.title, d.media.artist,
+        d.media.position_secs as i32, d.timer.remaining_secs, d.audio.volume, d.audio.muted, d.brightness.level,
+        d.audio.sessions.iter().map(|s| format!("{}{:.2}{}", s.pid, s.volume, s.muted)).collect::<String>(),
+    )
+}
+
+unsafe extern "system" fn wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        wnd_proc_inner(hwnd, msg, wparam, lparam)
+    })) {
+        Ok(res) => res,
+        Err(_) => LRESULT(0),
+    }
+}
+
+unsafe fn wnd_proc_inner(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let tb_created = WM_TASKBAR_CREATED.load(Ordering::Relaxed);
+    if tb_created != 0 && msg == tb_created {
+        monitors::tray_add(hwnd, WM_TRAY);
+        return LRESULT(0);
+    }
+
+    match msg {
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let _ = BeginPaint(hwnd, &mut ps);
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        ui.tick_and_present();
+                    }
+                }
+            });
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_MOUSEMOVE => {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            let _ = TrackMouseEvent(&mut tme);
+
+            // Un file premuto e poi mosso: si porta fuori. Lo stato va lasciato libero, il trascinamento può durare.
+            let fuori = UI.with(|cell| {
+                let mut guard = cell.try_borrow_mut().ok()?;
+                let ui = guard.as_mut()?;
+                let (id, px, py) = ui.presa?;
+                let (mx, my) = mouse_dip(ui);
+                if (mx - px).hypot(my - py) < 5.0 {
+                    return None;
+                }
+                ui.presa = None;
+                ui.cursor_inside = false;
+                ui.hovered_hit = None;
+                ui.motion.set_cursor(0.0, 0.0, false);
+                // Il pannello si toglie di mezzo mentre si cerca dove lasciare il file
+                ui.leave_grace_since = Some(Instant::now());
+                ui.ensure_anim_timer();
+                Some((ui.data.clone(), ui.presi(id)))
+            });
+            if let Some((data, voci)) = fuori {
+                let _ = ReleaseCapture();
+                ripiano::porta_fuori(hwnd, &data, &voci);
+                return LRESULT(0);
+            }
+
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        let (mx, my) = mouse_dip(ui);
+                        ui.last_mouse_dip = (mx, my);
+
+                        if ui.drag_mode != DragMode::None {
+                            ui.motion.set_cursor(mx, my, true);
+                            ui.update_slider_drag(mx, false);
+                            ui.ensure_anim_timer();
+                            return;
+                        }
+
+                        // La finestra dei clic ha già la forma giusta: se arriva un movimento, siamo dentro
+                        let inside = true;
+                        ui.motion.set_cursor(mx, my, inside);
+
+                        if inside {
+                            ui.leave_grace_since = None;
+                            if !ui.cursor_inside {
+                                ui.cursor_inside = true;
+                                if !ui.expanded_hover
+                                    && !ui.clic
+                                    && !ui.motion.avviso_cliccabile()
+                                {
+                                    ui.hover_dwell_since = Some(Instant::now());
+                                }
+                            }
+                        } else if ui.cursor_inside {
+                            ui.cursor_inside = false;
+                            ui.hover_dwell_since = None;
+                            if ui.expanded_hover && ui.leave_grace_since.is_none() {
+                                ui.leave_grace_since = Some(Instant::now());
+                            }
+                        }
+
+                        let new_hit = if inside {
+                            ui.renderer
+                                .hit_zones
+                                .iter()
+                                .rev()
+                                .find(|z| z.contains(mx, my))
+                                .map(|z| z.id)
+                        } else {
+                            None
+                        };
+                        // Sulla bolla il pannello non si apre: resta lì per il clic
+                        if new_hit == Some(HitId::Bolla) {
+                            ui.hover_dwell_since = None;
+                        } else if ui.hovered_hit == Some(HitId::Bolla) && !ui.expanded_hover && !ui.clic {
+                            ui.hover_dwell_since = Some(Instant::now());
+                        }
+                        ui.hovered_hit = new_hit;
+                        ui.ensure_anim_timer();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSELEAVE => {
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        ui.cursor_inside = false;
+                        ui.hover_dwell_since = None;
+                        if ui.drag_mode == DragMode::None {
+                            ui.motion.set_cursor(0.0, 0.0, false);
+                            ui.hovered_hit = None;
+                            if ui.expanded_hover && ui.leave_grace_since.is_none() {
+                                ui.leave_grace_since = Some(Instant::now());
+                            }
+                            ui.ensure_anim_timer();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_LBUTTONDOWN => {
+            let mut need_capture = false;
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        let (mx, my) = mouse_dip(ui);
+                        ui.last_mouse_dip = (mx, my);
+                        ui.leave_grace_since = None;
+                        ui.hover_dwell_since = None;
+
+                        let hit = ui
+                            .renderer
+                            .hit_zones
+                            .iter()
+                            .rev()
+                            .find(|z| z.contains(mx, my))
+                            .map(|z| z.id);
+
+                        // Handle live Notification Popup Banner click/dismiss while collapsed!
+                        if let Some(id) = hit {
+                            if id == HitId::NotifPopupDismiss {
+                                ui.motion.trigger_press(id, mx, my);
+                                if let Some(ref n) = ui.motion.popup_notif {
+                                    let _ = ui.cmd_tx.send(BackendCommand::DismissNotification(n.id));
+                                }
+                                ui.motion.dismiss_hud();
+                                ui.ensure_anim_timer();
+                                ui.tick_and_present();
+                                return;
+                            }
+                            if id == HitId::NotifPopupOpen {
+                                ui.motion.trigger_press(id, mx, my);
+                                ui.motion.dismiss_hud();
+                                if let Some(n) = &ui.motion.popup_notif {
+                                    let _ = ui.cmd_tx.send(BackendCommand::ActivateNotificationApp(n.id));
+                                }
+                                ui.ensure_anim_timer();
+                                ui.tick_and_present();
+                                return;
+                            }
+                        }
+
+                        if hit == Some(HitId::Avviso) {
+                            ui.motion.trigger_press(HitId::Avviso, mx, my);
+                            ui.motion.dismiss_hud();
+                            if let Some(e) = ui.motion.evento.clone() {
+                                if e.apri.is_empty() {
+                                    ui.expanded_hover = true;
+                                    ui.notif_panel_open = false;
+                                    ui.tab = match e.tipo {
+                                        eventi::Tipo::Brano => ActiveTab::Media,
+                                        eventi::Tipo::Quota => ActiveTab::Agenti,
+                                        eventi::Tipo::Allarme | eventi::Tipo::Partita => ActiveTab::Monitor,
+                                        _ => ActiveTab::ControlCenter,
+                                    };
+                                } else {
+                                    let _ = ui.cmd_tx.send(BackendCommand::Apri(e.apri));
+                                }
+                            }
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+
+                        if hit == Some(HitId::Bolla) {
+                            ui.motion.trigger_press(HitId::Bolla, mx, my);
+                            ui.clic_bolla();
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+
+                        let pinned = ui.data.lock().map(|g| g.config.pinned).unwrap_or(false);
+                        if !ui.is_expanded(pinned) && ui.motion.expand_t.pos < 0.45 {
+                            ui.expanded_hover = true;
+                            ui.motion.w.impulse(75.0);
+                            ui.motion.trigger_press(HitId::TabControl, mx, my);
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+
+                        if let Some(id) = hit {
+                            ui.motion.trigger_press(id, mx, my);
+                            match id {
+                                HitId::TabCasa => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Casa;
+                                }
+                                HitId::Casa0 | HitId::Casa1 | HitId::Casa2 | HitId::Casa3 => {
+                                    let porta = ui.data.lock().ok().and_then(|g| casa::porta(&g, casa::casella(id)?));
+                                    if let Some(t) = porta {
+                                        ui.tab = t;
+                                    }
+                                }
+                                HitId::Ag0 | HitId::Ag1 | HitId::Ag2 | HitId::Ag3 | HitId::Ag4 | HitId::Ag5 => {
+                                    let i = HitId::AGENTE.iter().position(|h| *h == id).unwrap_or(0);
+                                    let quale = ui.data.lock().ok().and_then(|g| g.agenti.get(i).map(|a| a.chiave()));
+                                    if let Some(k) = quale {
+                                        ui.cambia_config(|c| voci::tieni_agente(c, k));
+                                    }
+                                }
+                                HitId::CasaBrano => ui.tab = ActiveTab::Media,
+                                HitId::TabControl => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::ControlCenter;
+                                }
+                                HitId::TabMedia => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Media;
+                                }
+                                HitId::TabMonitor => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Monitor;
+                                }
+                                HitId::TabTimer => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Timer;
+                                }
+                                HitId::TabFile => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::File;
+                                    ripiano::controlla(&ui.data);
+                                }
+                                HitId::Rip0 | HitId::Rip1 | HitId::Rip2 | HitId::Rip3 | HitId::Rip4 | HitId::RipTutti => {
+                                    ui.presa = Some((id, mx, my));
+                                    need_capture = true;
+                                }
+                                HitId::RipVia0 | HitId::RipVia1 | HitId::RipVia2 | HitId::RipVia3 | HitId::RipVia4 => {
+                                    let posto = HitId::RIPIANO_VIA.iter().position(|h| *h == id);
+                                    if let Some(v) = posto.and_then(|s| ui.renderer.ripiano_in_vista[s]) {
+                                        ripiano::togli(&ui.data, v);
+                                    }
+                                }
+                                HitId::Citta => luogo::chiedi(),
+                                HitId::TabAppunti => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Appunti;
+                                }
+                                HitId::TabAgenti => {
+                                    ui.notif_panel_open = false;
+                                    ui.tab = ActiveTab::Agenti;
+                                }
+                                HitId::Rit0 | HitId::Rit1 | HitId::Rit2 | HitId::Rit3 => {
+                                    let posto = HitId::RITAGLIO.iter().position(|h| *h == id);
+                                    if let Some(v) = posto.and_then(|s| ui.renderer.ritagli_in_vista[s]) {
+                                        appunti::rimetti(v);
+                                        ui.motion.copiato = Some((v, 0.0));
+                                    }
+                                }
+                                HitId::RitVia0 | HitId::RitVia1 | HitId::RitVia2 | HitId::RitVia3 => {
+                                    let posto = HitId::RITAGLIO_VIA.iter().position(|h| *h == id);
+                                    if let Some(v) = posto.and_then(|s| ui.renderer.ritagli_in_vista[s]) {
+                                        appunti::togli(&ui.data, v);
+                                    }
+                                }
+                                HitId::RitSvuota => appunti::svuota(&ui.data),
+                                HitId::Ingranaggio => {
+                                    // Il secondo clic torna alla scheda di prima
+                                    ui.tab = if ui.tab == ActiveTab::Impostazioni && !ui.notif_panel_open { ui.motion.prev_tab } else { ActiveTab::Impostazioni };
+                                    ui.notif_panel_open = false;
+                                }
+                                HitId::ImpAvvio => {
+                                    let si = ui.data.lock().map(|g| !g.config.autostart).unwrap_or(true);
+                                    let _ = ui.cmd_tx.send(BackendCommand::Avvio(si));
+                                }
+                                HitId::ImpAvvisi => ui.cambia_config(|c| c.avvisi = !c.avvisi),
+                                HitId::ImpT3 => ui.cambia_config(|c| c.t3 = !c.t3),
+                                HitId::ImpAppunti => ui.cambia_config(|c| c.appunti = !c.appunti),
+                                HitId::ImpPartite => ui.cambia_config(|c| c.partite = !c.partite),
+                                HitId::ImpRisparmio => ui.cambia_config(|c| {
+                                    c.prestazioni = if c.prestazioni == Prestazioni::Risparmio { Prestazioni::Fluida } else { Prestazioni::Risparmio }
+                                }),
+                                HitId::ImpTutte => {
+                                    ui.expanded_hover = false;
+                                    let _ = PostMessageW(hwnd, WM_FINESTRA, WPARAM(0), LPARAM(0));
+                                }
+                                HitId::Silenzio => {
+                                    if let Ok(mut g) = ui.data.lock() {
+                                        g.silenzio = !g.silenzio;
+                                    }
+                                }
+                                HitId::Sveglio => {
+                                    let si = ui.data.lock().map(|mut g| {
+                                        g.sveglio = !g.sveglio;
+                                        g.sveglio
+                                    }).unwrap_or(false);
+                                    let _ = ui.cmd_tx.send(BackendCommand::Sveglio(si));
+                                }
+                                HitId::ProcApri => {
+                                    ui.tab = ActiveTab::Monitor;
+                                    ui.motion.processi = true;
+                                }
+                                HitId::ProcEsci => ui.motion.processi = false,
+                                HitId::ProcCpu | HitId::ProcRam => {
+                                    processi::PER_RAM.store(id == HitId::ProcRam, Ordering::Relaxed);
+                                    if let Ok(mut g) = ui.data.lock() {
+                                        g.processi.clear();
+                                    }
+                                    processi::guarda(false);
+                                }
+                                HitId::ProcVia0 | HitId::ProcVia1 | HitId::ProcVia2 | HitId::ProcVia3 => {
+                                    let posto = HitId::PROC_VIA.iter().position(|h| *h == id).unwrap_or(0);
+                                    let p = ui.renderer.processi_in_vista[posto].clone();
+                                    if let Some((nome, fase)) = p {
+                                        let _ = ui.cmd_tx.send(BackendCommand::ChiudiProcesso(nome.clone(), fase));
+                                        if let Ok(mut g) = ui.data.lock() {
+                                            g.processi.iter_mut().filter(|p| p.nome == nome).for_each(|p| p.fase = processi::Fase::Chiede);
+                                        }
+                                    }
+                                }
+                                HitId::MinutiPiu => ui.gira_durata(1),
+                                HitId::MinutiMeno => ui.gira_durata(-1),
+                                HitId::RipSvuota => ripiano::svuota(&ui.data),
+                                HitId::NotifBellToggle => {
+                                    ui.notif_panel_open = !ui.notif_panel_open;
+                                    if ui.notif_panel_open {
+                                        ui.motion.notif_scroll.snap(0.0);
+                                        let _ =
+                                            ui.cmd_tx.send(BackendCommand::MarkNotificationsRead);
+                                    }
+                                }
+                                HitId::PinToggle => {
+                                    let next_pin = ui
+                                        .data
+                                        .lock()
+                                        .map(|g| !g.config.pinned)
+                                        .unwrap_or(true);
+                                    if let Ok(mut g) = ui.data.lock() {
+                                        g.config.pinned = next_pin;
+                                    }
+                                    let _ = ui.cmd_tx.send(BackendCommand::SetPinned(next_pin));
+                                }
+                                // Notification Center actions
+                                HitId::PilaChiudi => ui.motion.pile.aperta = None,
+                                HitId::PilaVia => {
+                                    for i in ui.motion.pile.aperta.clone().map(|a| ui.motion.pile.di_app(&a)).unwrap_or_default() {
+                                        let _ = ui.cmd_tx.send(BackendCommand::DismissNotification(i));
+                                    }
+                                }
+                                HitId::NotifClearAll => {
+                                    ui.motion.notif_scroll.set_target(0.0);
+                                    let _ = ui.cmd_tx.send(BackendCommand::ClearAllNotifications);
+                                }
+                                HitId::NotifWinCenter => {
+                                    ui.expanded_hover = false;
+                                    let _ = ui.cmd_tx.send(BackendCommand::OpenActionCenter);
+                                }
+                                _ if HitId::NOTIFICA.contains(&id) => {
+                                    let s = HitId::NOTIFICA.iter().position(|h| *h == id).unwrap_or(0);
+                                    if let Some(nid) = ui.renderer.visible_notif_ids[s] {
+                                        match ui.motion.pile.pila(nid) {
+                                            Some(app) => (ui.motion.pile.aperta, ui.motion.pile.in_cima) = (Some(app), true),
+                                            None => {
+                                                let _ = ui.cmd_tx.send(BackendCommand::ActivateNotificationApp(nid));
+                                            }
+                                        }
+                                    }
+                                }
+                                _ if HitId::NOTIFICA_VIA.contains(&id) => {
+                                    let s = HitId::NOTIFICA_VIA.iter().position(|h| *h == id).unwrap_or(0);
+                                    if let Some(nid) = ui.renderer.visible_notif_ids[s] {
+                                        // Su una pila chiusa vale per tutte
+                                        let tutte = ui.motion.pile.pila(nid).map_or(vec![nid], |a| ui.motion.pile.di_app(&a));
+                                        for i in tutte {
+                                            let _ = ui.cmd_tx.send(BackendCommand::DismissNotification(i));
+                                        }
+                                    }
+                                }
+                                // Control Center interactions
+                                HitId::CcVolMute | HitId::VolMuteBtn => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::ToggleMute);
+                                }
+                                HitId::CcVolSlider => {
+                                    ui.drag_mode = DragMode::CcVolume;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
+                                HitId::CcMixerToggle => {
+                                    ui.mixer_open = !ui.mixer_open;
+                                }
+                                HitId::CcBrightSlider => {
+                                    ui.drag_mode = DragMode::Brightness;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
+                                HitId::CcDeviceCycle => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::CycleAudioDevice);
+                                }
+                                HitId::CcDevice0 | HitId::CcDevice1 | HitId::CcDevice2 => {
+                                    let idx = match id {
+                                        HitId::CcDevice0 => 0,
+                                        HitId::CcDevice1 => 1,
+                                        _ => 2,
+                                    };
+                                    let dev_id = ui.data.lock().ok().and_then(|g| {
+                                        g.audio.devices.get(idx).map(|d| d.id.clone())
+                                    });
+                                    if let Some(did) = dev_id {
+                                        let _ =
+                                            ui.cmd_tx.send(BackendCommand::SelectAudioDevice(did));
+                                    }
+                                }
+                                HitId::CcMicToggle => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::ToggleMicMute);
+                                }
+                                HitId::CcMicSlider => {
+                                    ui.drag_mode = DragMode::MicVolume;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
+                                HitId::CcAppMute0 | HitId::CcAppMute1 | HitId::CcAppMute2 => {
+                                    let slot = match id {
+                                        HitId::CcAppMute0 => 0,
+                                        HitId::CcAppMute1 => 1,
+                                        _ => 2,
+                                    };
+                                    if let Some((pid, _)) = ui.renderer.cc_app_slider_rects[slot] {
+                                        let _ = ui.cmd_tx.send(BackendCommand::ToggleAppMute(pid));
+                                    }
+                                }
+                                HitId::CcAppVol0 | HitId::CcAppVol1 | HitId::CcAppVol2 => {
+                                    let slot = match id {
+                                        HitId::CcAppVol0 => 0,
+                                        HitId::CcAppVol1 => 1,
+                                        _ => 2,
+                                    };
+                                    if let Some((pid, _)) = ui.renderer.cc_app_slider_rects[slot] {
+                                        ui.drag_mode = DragMode::AppVolume(slot, pid);
+                                        need_capture = true;
+                                        ui.update_slider_drag(mx, false);
+                                    }
+                                }
+                                // Media tab
+                                HitId::MediaPrev => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::MediaPrev);
+                                }
+                                HitId::MediaPlayPause => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::MediaPlayPause);
+                                }
+                                HitId::MediaNext => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::MediaNext);
+                                }
+                                HitId::MediaScrubber => {
+                                    ui.drag_mode = DragMode::Scrubber;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
+                                HitId::VolSlider => {
+                                    ui.drag_mode = DragMode::MediaVolume;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
+                                // Timer & Glass/Utility toggles
+                                HitId::TimerStartPause => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerStartPause);
+                                }
+                                HitId::TimerReset => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerReset);
+                                }
+                                HitId::TimerPreset5 => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerSetPreset(300));
+                                }
+                                HitId::TimerPreset15 => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerSetPreset(900));
+                                }
+                                HitId::TimerPreset25 => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerSetPreset(1500));
+                                }
+                                HitId::TimerAddMin => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::TimerAddMinute);
+                                }
+                                HitId::ActGlassThemeToggle => ui.cambia_config(|c| {
+                                    c.glass_theme = if c.glass_theme == GlassTheme::Crystal { GlassTheme::Smoked } else { GlassTheme::Crystal }
+                                }),
+                                HitId::ActStyleToggle => ui.cambia_config(|c| {
+                                    c.style = if c.style == NotchStyle::BezelNotch { NotchStyle::FloatingPill } else { NotchStyle::BezelNotch }
+                                }),
+                                HitId::ActFullscreenToggle => ui.cambia_config(|c| c.hide_in_fullscreen = !c.hide_in_fullscreen),
+                                // Quick Action Tiles
+                                HitId::ActSnip => {
+                                    ui.expanded_hover = false;
+                                    let _ = ui.cmd_tx.send(BackendCommand::QuickSnippingTool);
+                                }
+                                HitId::ActNightLight => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::Notturna);
+                                }
+                                // Dal Centro porta all'elenco dei programmi, da lì a Gestione attività
+                                HitId::ActTaskMgr if ui.tab == ActiveTab::ControlCenter => {
+                                    ui.tab = ActiveTab::Monitor;
+                                    ui.motion.processi = true;
+                                }
+                                HitId::ActTaskMgr => {
+                                    let _ = ui.cmd_tx.send(BackendCommand::QuickTaskManager);
+                                }
+                                HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Avviso | HitId::Ultimo => {}
+                                // Già gestite sopra
+                                HitId::NotifCard0 | HitId::NotifCard1 | HitId::NotifCard2 | HitId::NotifCard3 | HitId::NotifCard4 => {}
+                                HitId::NotifDismiss0 | HitId::NotifDismiss1 | HitId::NotifDismiss2 | HitId::NotifDismiss3 | HitId::NotifDismiss4 => {}
+                            }
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                        }
+                    }
+                }
+            });
+            // SetCapture strictly AFTER UI borrow is released!
+            if need_capture {
+                let _ = SetCapture(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            let mut need_release = false;
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        if let Some((id, _, _)) = ui.presa.take() {
+                            need_release = true;
+                            if id != HitId::RipTutti {
+                                if let Some(v) = ui.presi(id).pop() {
+                                    let cmd = if v.eseguibile() { BackendCommand::Apri(v.percorso) } else { BackendCommand::ApriFile(v.percorso) };
+                                    let _ = ui.cmd_tx.send(cmd);
+                                }
+                            }
+                        }
+                        if ui.drag_mode != DragMode::None {
+                            let (mx, _) = mouse_dip(ui);
+                            ui.update_slider_drag(mx, true);
+                            ui.drag_mode = DragMode::None;
+                            ui.vol_override = None;
+                            ui.bright_override = None;
+                            ui.mic_override = None;
+                            ui.app_vol_override = None;
+                            ui.scrub_override = None;
+                            need_release = true;
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                        }
+                    }
+                }
+            });
+            // ReleaseCapture strictly AFTER UI borrow is released!
+            if need_release {
+                let _ = ReleaseCapture();
+            }
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        ui.drag_mode = DragMode::None;
+                        ui.presa = None;
+                        ui.vol_override = None;
+                        ui.bright_override = None;
+                        ui.mic_override = None;
+                        ui.app_vol_override = None;
+                        ui.scrub_override = None;
+                        ui.ensure_anim_timer();
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wparam.0 >> 16) & 0xFFFF) as i16;
+            if delta != 0 {
+                let wheel_ticks = delta as f32 / 120.0;
+                let step = wheel_ticks * 0.04;
+                UI.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(ui) = guard.as_mut() {
+                            let (mx, my) = ui.last_mouse_dip;
+                            let pinned = ui.data.lock().map(|g| g.config.pinned).unwrap_or(false);
+
+                            // Scroll Notification Center feed when open!
+                            if ui.is_expanded(pinned) && ui.notif_panel_open {
+                                let max_off = ui.motion.pile.scorrimento_massimo();
+                                let next_s =
+                                    (ui.motion.notif_scroll.target - wheel_ticks * 48.0).clamp(0.0, max_off);
+                                ui.motion.notif_scroll.set_target(next_s);
+                                ui.ensure_anim_timer();
+                                ui.tick_and_present();
+                                return;
+                            }
+
+                            if ui.is_expanded(pinned) && ui.tab == ActiveTab::File {
+                                let n = ui.data.lock().map(|g| g.ripiano.len()).unwrap_or(0);
+                                let max = n.saturating_sub(animation::POSTI) as f32;
+                                let v = (ui.motion.rip_scroll.target - wheel_ticks).clamp(0.0, max);
+                                ui.motion.rip_scroll.set_target(v);
+                                ui.ensure_anim_timer();
+                                return;
+                            }
+
+                            if ui.is_expanded(pinned) && ui.tab == ActiveTab::Appunti {
+                                let n = ui.data.lock().map(|g| g.appunti.len()).unwrap_or(0);
+                                let max = n.saturating_sub(animation::RITAGLI) as f32;
+                                let v = (ui.motion.rit_scroll.target - wheel_ticks).clamp(0.0, max);
+                                ui.motion.rit_scroll.set_target(v);
+                                ui.ensure_anim_timer();
+                                return;
+                            }
+
+                            if ui.is_expanded(pinned) && ui.tab == ActiveTab::Timer {
+                                let passi = if wheel_ticks.abs() < 1.0 { wheel_ticks.signum() } else { wheel_ticks.round() };
+                                ui.gira_durata(passi as i32);
+                                ui.ensure_anim_timer();
+                                return;
+                            }
+
+                            let over_bright = ui.is_expanded(pinned)
+                                && ui.tab == ActiveTab::ControlCenter
+                                && !ui.mixer_open
+                                && ui
+                                    .renderer
+                                    .cc_bright_card_rect
+                                    .map(|r| {
+                                        mx >= r.left
+                                            && mx <= r.right
+                                            && my >= r.top
+                                            && my <= r.bottom
+                                    })
+                                    .unwrap_or(false);
+
+                            if over_bright {
+                                let _ = ui.cmd_tx.send(BackendCommand::AdjustBrightness(step));
+                            } else {
+                                if !ui.expanded_hover {
+                                    ui.hover_dwell_since = None;
+                                    ui.motion.trigger_hud(TransientHudKind::Volume, 1.85);
+                                }
+                                let _ = ui.cmd_tx.send(BackendCommand::AdjustVolume(step));
+                            }
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                        }
+                    }
+                });
+            }
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            show_tray_menu_and_handle(hwnd);
+            LRESULT(0)
+        }
+        WM_TRAY => {
+            let event = (lparam.0 & 0xFFFF) as u32;
+            if event == WM_RBUTTONUP {
+                show_tray_menu_and_handle(hwnd);
+            } else if event == WM_LBUTTONDOWN {
+                let mut need_unhide: Option<bool> = None; // Some(exclude_from_capture)
+                UI.with(|cell| {
+                    if let Ok(mut guard) = cell.try_borrow_mut() {
+                        if let Some(ui) = guard.as_mut() {
+                            let was_hidden = ui.user_hidden;
+                            ui.user_hidden = false;
+                            let exclude = ui
+                                .data
+                                .lock()
+                                .map(|g| !g.config.capturable)
+                                .unwrap_or(true);
+                            if was_hidden {
+                                need_unhide = Some(exclude);
+                            }
+                            let next_pin = ui
+                                .data
+                                .lock()
+                                .map(|g| !g.config.pinned)
+                                .unwrap_or(true);
+                            if let Ok(mut g) = ui.data.lock() {
+                                g.config.pinned = next_pin;
+                            }
+                            let _ = ui.cmd_tx.send(BackendCommand::SetPinned(next_pin));
+                            if !was_hidden {
+                                ui.ensure_anim_timer();
+                                ui.tick_and_present();
+                            }
+                        }
+                    }
+                });
+                if let Some(exclude) = need_unhide {
+                    set_window_visible_safe(hwnd, true, exclude, true);
+                    UI.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            if let Some(ui) = guard.as_mut() {
+                                ui.sync_backdrop_active();
+                                let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                                ui.ensure_anim_timer();
+                                ui.tick_and_present();
+                            }
+                        }
+                    });
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE => {
+            apply_recenter_and_resize(GetDpiForWindow(hwnd));
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
+            apply_recenter_and_resize(new_dpi);
+            LRESULT(0)
+        }
+        WM_FOTOGRAMMA => {
+            IN_CODA.store(false, Ordering::Release);
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        if ui.anim_timer_on {
+                            ui.battito();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_APPLICA => {
+            applica(hwnd);
+            LRESULT(0)
+        }
+        WM_FINESTRA => {
+            apri_impostazioni(false);
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            apri_o_chiudi(hwnd);
+            LRESULT(0)
+        }
+        WM_ALIMENTAZIONE => {
+            if let Some(p) = IN_VIGORE.with(|c| c.borrow().as_ref().map(|c| c.prestazioni)) {
+                decidi_risparmio(p);
+            }
+            LRESULT(1)
+        }
+        WM_SVEGLIA => {
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        if !ui.user_hidden && !ui.fullscreen_hidden {
+                            ui.ensure_anim_timer();
+                        }
+                    }
+                }
+            });
+            LRESULT(0)
+        }
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_TICK => {
+                    #[cfg(feature = "banco")]
+                    if let Some(aperto) = banco::vivo_passo() {
+                        UI.with(|c| {
+                            if let Some(ui) = c.borrow_mut().as_mut() {
+                                match aperto {
+                                    0..=2 => ui.expanded_hover = aperto > 0,
+                                    _ => PostQuitMessage(0),
+                                }
+                                if aperto == 2 {
+                                    ui.tab = ActiveTab::Media;
+                                }
+                                ui.ensure_anim_timer();
+                            }
+                        });
+                    }
+                    let mut show_cmd: Option<(bool, bool)> = None; // (visible, exclude_from_capture)
+                    let mut affinity_heal: Option<(bool, bool)> = None; // (exclude, cycle_visibility)
+                    let mut need_topmost = false;
+                    UI.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            if let Some(ui) = guard.as_mut() {
+                                let (hide_fs_cfg, exclude_cfg, bd_avail, bd_reset_seq) = ui
+                                    .data
+                                    .lock()
+                                    .map(|g| {
+                                        (
+                                            g.config.hide_in_fullscreen,
+                                            !g.config.capturable,
+                                            g.backdrop.available,
+                                            g.backdrop.affinity_reset_seq,
+                                        )
+                                    })
+                                    .unwrap_or((true, true, false, 0));
+                                if bd_avail {
+                                    ui.affinity_reset_attempts = 0;
+                                }
+                                let fs = hide_fs_cfg && is_foreground_fullscreen(hwnd);
+                                if fs != ui.in_gioco {
+                                    ui.in_gioco = fs;
+                                    ui.fullscreen_hidden = fs;
+                                    ui.motion.cambia_gioco(fs);
+                                    if fs {
+                                        (ui.hover_dwell_since, ui.leave_grace_since) = (None, None);
+                                        (ui.cursor_inside, ui.expanded_hover, ui.hovered_hit) = (false, false, None);
+                                        ui.sync_backdrop_active();
+                                        ui.stop_anim_timer_if_idle(false);
+                                        if !ui.user_hidden {
+                                            show_cmd = Some((false, exclude_cfg));
+                                        }
+                                    } else {
+                                        ui.affinity_reset_attempts = 0;
+                                        if !ui.user_hidden {
+                                            // Show window & re-apply WDA_EXCLUDEFROMCAPTURE FIRST (below),
+                                            // then activate & refresh backdrop + present!
+                                            show_cmd = Some((true, exclude_cfg));
+                                        } else {
+                                            ui.sync_backdrop_active();
+                                        }
+                                    }
+                                } else if ui.in_gioco && ui.fullscreen_hidden && !ui.user_hidden {
+                                    // Nascosti dietro al gioco: si scende solo se è arrivato un avviso
+                                    let novita = ui.data.lock().map(|g| ui.motion.novita(&g)).unwrap_or(false);
+                                    if novita {
+                                        ui.motion.reset_clock();
+                                        ui.tick_and_present();
+                                        if ui.motion.hud_remaining > 0.0 {
+                                            ui.fullscreen_hidden = false;
+                                            // Si disegna prima di mostrarla: altrimenti lampeggia l'ultima immagine di prima del gioco
+                                            ui.tick_and_present();
+                                            show_cmd = Some((true, exclude_cfg));
+                                        }
+                                    }
+                                } else if ui.in_gioco && !ui.user_hidden && ui.motion.rientrata() {
+                                    ui.fullscreen_hidden = true;
+                                    ui.stop_anim_timer_if_idle(false);
+                                    show_cmd = Some((false, exclude_cfg));
+                                } else if !ui.user_hidden && !ui.fullscreen_hidden {
+                                    need_topmost = true;
+                                    if bd_reset_seq != ui.last_affinity_reset_seq {
+                                        ui.last_affinity_reset_seq = bd_reset_seq;
+                                        if exclude_cfg && ui.affinity_reset_attempts < 4 {
+                                            ui.affinity_reset_attempts =
+                                                ui.affinity_reset_attempts.saturating_add(1);
+                                            let cycle_vis = ui.affinity_reset_attempts >= 2;
+                                            affinity_heal = Some((exclude_cfg, cycle_vis));
+                                        }
+                                    }
+                                    let need_anim = ui
+                                        .data
+                                        .lock()
+                                        .map(|g| {
+                                            ui.motion.is_animating(&g)
+                                                || g.audio.hud_seq != ui.motion.last_audio_hud_seq
+                                                || g.brightness.hud_seq != ui.motion.last_bright_hud_seq
+                                                || g.toast_seq != ui.motion.last_toast_seq
+                                                || g.timer.finished_seq != ui.motion.last_timer_done_seq
+                                                || g.notifications.latest_seq
+                                                    != ui.motion.last_notif_seq
+                                                || g.backdrop
+                                                    .frame
+                                                    .as_ref()
+                                                    .map(|f| f.id != ui.motion.last_backdrop_id)
+                                                    .unwrap_or(false)
+                                        })
+                                        .unwrap_or(false);
+                                    if need_anim {
+                                        ui.ensure_anim_timer();
+                                    }
+                                    // Da fermo si ridisegna solo se è cambiato qualcosa di visibile
+                                    if !ui.anim_timer_on {
+                                        let firma = ui.data.lock().map(|g| firma(&g, ui.motion.prev_expanded)).unwrap_or_default();
+                                        if firma != ui.firma {
+                                            ui.firma = firma;
+                                            ui.tick_and_present();
+                                            ui.ensure_anim_timer();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    });
+                    if let Some((visible, exclude)) = show_cmd {
+                        let clic = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| !ui.in_gioco)).unwrap_or(true));
+                        // In gioco si vede ma i clic passano al gioco
+                        set_window_visible_safe(hwnd, visible, exclude, clic);
+                        if visible {
+                            need_topmost = true;
+                            UI.with(|cell| {
+                                if let Ok(mut guard) = cell.try_borrow_mut() {
+                                    if let Some(ui) = guard.as_mut() {
+                                        ui.sync_backdrop_active();
+                                        let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                                        ui.ensure_anim_timer();
+                                        ui.tick_and_present();
+                                    }
+                                }
+                            });
+                        }
+                    } else if let Some((exclude, cycle_vis)) = affinity_heal {
+                        reset_dwm_capture_affinity(exclude, cycle_vis);
+                        UI.with(|cell| {
+                            if let Ok(mut guard) = cell.try_borrow_mut() {
+                                if let Some(ui) = guard.as_mut() {
+                                    let _ = ui.cmd_tx.send(BackendCommand::RefreshBackdrop);
+                                    ui.ensure_anim_timer();
+                                    ui.tick_and_present();
+                                }
+                            }
+                        });
+                    }
+                    if need_topmost {
+                        for h in [vista(), hwnd] {
+                            let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            LRESULT(0)
+        }
+        // Alt+F4 mentre il notch ha il fuoco: non deve chiudersi. Si esce dal menu vicino all'orologio.
+        WM_CLOSE => LRESULT(0),
+        WM_CLIPBOARDUPDATE => {
+            appunti::cambiati();
+            LRESULT(0)
+        }
+        WM_WTSSESSION_CHANGE => {
+            if wparam.0 as u32 == WTS_SESSION_UNLOCK {
+                let d = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| ui.data.clone())));
+                if let Some(d) = d {
+                    let (ora, giorno) = d.lock().map(|g| (g.clock_hhmm.clone(), g.date_short.clone())).unwrap_or_default();
+                    eventi::annuncia(&d, eventi::Tipo::Sblocco, tr("Ciao di nuovo"), format!("{giorno} · {ora}"), "");
+                }
+            }
+            LRESULT(0)
+        }
+        WM_DESTROY => {
+            UI.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut() {
+                    if let Some(ui) = guard.as_mut() {
+                        ui.stop_anim_timer_if_idle(false);
+                    }
+                }
+            });
+            monitors::tray_remove(hwnd);
+            let _ = DestroyWindow(vista());
+            PostQuitMessage(0);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+fn install_panic_logger() {
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let dir = std::path::PathBuf::from(local).join("LiquidNotch");
+            let _ = std::fs::create_dir_all(&dir);
+            let path = dir.join("crash.log");
+            let msg = format!("{}\n", info);
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, msg.as_bytes()));
+        }
+    }));
+}
+
+fn main() {
+    #[cfg(feature = "banco")]
+    {
+        let a: Vec<String> = std::env::args().collect();
+        if a.len() == 4 && a[1] == "--banco" {
+            banco::esegui(&a[2], &a[3]);
+            return;
+        }
+    }
+    install_panic_logger();
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
+        let _single_instance: monitors::SingleInstanceGuard =
+            match monitors::acquire_single_instance() {
+                Some(g) => g,
+                None => {
+                    // È già aperto: chi lo rilancia di solito cerca le impostazioni
+                    if let Ok(h) = FindWindowW(w!("LiquidNotchV2WindowClass"), None) {
+                        let _ = AllowSetForegroundWindow(u32::MAX);
+                        let _ = PostMessageW(h, WM_FINESTRA, WPARAM(0), LPARAM(0));
+                    }
+                    return;
+                }
+            };
+        let nuovo = monitors::primo_avvio();
+
+        let tb_msg = RegisterWindowMessageW(w!("TaskbarCreated"));
+        WM_TASKBAR_CREATED.store(tb_msg, Ordering::Relaxed);
+
+        let hinst: HINSTANCE = GetModuleHandleW(None).unwrap().into();
+        let class_name: PCWSTR = w!("LiquidNotchV2WindowClass");
+
+        let wc = WNDCLASSW {
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wnd_proc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_name,
+            hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(
+                windows::Win32::Graphics::Gdi::GetStockObject(windows::Win32::Graphics::Gdi::BLACK_BRUSH).0,
+            ),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class_name,
+            w!("LiquidNotch"),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .expect("Failed to create LiquidNotch window");
+        // Quasi trasparente: non si vede ma riceve il mouse
+        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
+        COMANDI.store(hwnd.0 as isize, Ordering::Relaxed);
+
+        let classe_vista = w!("LiquidNotchVista");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(proc_vista),
+            hInstance: hinst,
+            lpszClassName: classe_vista,
+            ..Default::default()
+        });
+        let vetro = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            classe_vista,
+            w!("LiquidNotch"),
+            WS_POPUP | WS_VISIBLE,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            hinst,
+            None,
+        )
+        .expect("finestra del vetro");
+        VISTA.store(vetro.0 as isize, Ordering::Relaxed);
+        aggiorna_periodo();
+        avvia_metronomo(hwnd);
+
+        let data = monitors::init_app_data();
+        let (scala, initial_capturable) = data.lock().map(|g| (g.config.scala, g.config.capturable)).unwrap_or((100, false));
+        let dpi = dpi_scelti(GetDpiForWindow(hwnd), scala);
+        let mut renderer = Renderer::new(dpi).expect("Failed to initialize Direct2D renderer");
+        let (phys_w, phys_h) = renderer.phys_size();
+        let win_x = screen_center_x(phys_w);
+        let win_y = 0;
+
+        let _ = SetWindowPos(vetro, HWND_TOPMOST, win_x, win_y, phys_w, phys_h, SWP_NOACTIVATE);
+        renderer.collega(vetro).expect("uscita video");
+
+        // Exclude notch from DXGI Desktop Duplication so live blurred backdrop sees ONLY the desktop behind it!
+        monitors::set_capture_exclusion(vetro, !initial_capturable);
+
+        let _ = WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
+
+        let cmd_tx = monitors::spawn_background_workers(data.clone());
+        let _ = cmd_tx.send(BackendCommand::SetBackdropRegion {
+            x: win_x,
+            y: win_y,
+            w: phys_w.max(1) as u32,
+            h: phys_h.max(1) as u32,
+        });
+
+        UI.with(|cell| {
+            let mut ui = UiState {
+                hwnd,
+                win_x,
+                win_y,
+                renderer,
+                motion: MotionState::new(),
+                data,
+                cmd_tx,
+                tab: ActiveTab::default(),
+                notif_panel_open: false,
+                mixer_open: false,
+                last_mouse_dip: (0.0, 0.0),
+                last_present: Instant::now(),
+                cursor_inside: false,
+                hover_dwell_since: None,
+                leave_grace_since: None,
+                expanded_hover: false,
+                user_hidden: false,
+                in_gioco: false,
+                fullscreen_hidden: false,
+                anim_timer_on: false,
+                lento: 0,
+                saltati: 0,
+                area: RECT::default(),
+                firma: String::new(),
+                segnate: 0,
+                hovered_hit: None,
+                drag_mode: DragMode::None,
+                presa: None,
+                tab_prima: None,
+                vol_override: None,
+                bright_override: None,
+                mic_override: None,
+                app_vol_override: None,
+                scrub_override: None,
+                last_affinity_reset_seq: 0,
+                affinity_reset_attempts: 0,
+                clic: false,
+                vetro_vivo: true,
+            };
+            ui.ensure_anim_timer();
+            ui.tick_and_present();
+            *cell.borrow_mut() = Some(ui);
+        });
+
+        // Mette anche l'icona vicino all'orologio
+        applica(hwnd);
+        if nuovo {
+            let _ = UI.with(|c| c.borrow().as_ref().map(|ui| ui.cmd_tx.send(BackendCommand::SalvaConfig)));
+            apri_impostazioni(true);
+        }
+
+        let per_ripiano = UI.with(|c| c.borrow().as_ref().map(|ui| ui.data.clone()));
+        if let Some(d) = per_ripiano {
+            appunti::avvia(hwnd, d.clone());
+            ripiano::registra(hwnd, d);
+        }
+
+        // Fast 180ms lightweight idle watch so real-time notifications (~100ms watcher) pop up near-instantly even from idle rest!
+        let _ = SetTimer(hwnd, TIMER_TICK, 180, None);
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
