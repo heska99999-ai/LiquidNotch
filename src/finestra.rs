@@ -139,6 +139,8 @@ struct Fatti {
     citta: Option<String>,
     gpu: bool,
     temp_cpu: bool,
+    /// Claude Code o Codex si segnano le quote da soli
+    quote: bool,
     t3: bool,
     /// Gli agenti da terminale trovati su questo PC
     terminale: Vec<(u8, crate::attese::Stato)>,
@@ -243,7 +245,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 }
             }
             if !f.agenti.is_empty() {
-                v.push(Riga::new("gauge", tr("Quote degli agenti"), tr("Quanto resta, come in T3 Code, oppure quanto hai usato"),
+                v.push(Riga::new("gauge", tr("Quote degli agenti"), tr("Quanto resta, oppure quanto hai usato"),
                     Scelta(vec![tr("Rimasto"), tr("Usato")], !c.quota_rimasta as usize), Config(|c, i| c.quota_rimasta = i == 0)));
             }
             if c.in_vista.contains(&Voce::Meteo) {
@@ -260,7 +262,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             let mut gruppi = vec![g("", v), g(tr("Nella bolla accanto"), b)];
             if c.in_vista.contains(&Voce::Agente) && f.agenti.len() > 1 {
                 let scelto = voci::agente_scelto(&f.agenti, &c.agente);
-                let mut righe = vec![Riga::new("sparkle", tr("Automatico"), tr("Tutti quelli che stai usando in T3 Code, anche insieme"), Spunta(scelto.is_none()), Fai::Agente(0))];
+                let mut righe = vec![Riga::new("sparkle", tr("Automatico"), if f.t3 { tr("Tutti quelli che stai usando in T3 Code, anche insieme") } else { tr("Quello che ha consumato di più") }, Spunta(scelto.is_none()), Fai::Agente(0))];
                 righe.extend(f.agenti.iter().enumerate().map(|(i, a)| {
                     let quote = a.limiti.iter().map(|l| format!("{} {}", l.nome(), l.quota(c.quota_rimasta).numero())).collect::<Vec<_>>().join(" · ");
                     let quote = format!("{} {}", quote, crate::agenti::parola(c.quota_rimasta));
@@ -279,7 +281,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             Riga::new("tray", tr("Ripiano"), tr("File da tenere a portata"), Interruttore(c.schede.ripiano), Config(|c, _| c.schede.ripiano = !c.schede.ripiano)),
             Riga::new("clipboard-text", tr("Appunti"), tr("Ultime cose copiate, solo in memoria"), Interruttore(c.appunti), Config(|c, _| c.appunti = !c.appunti)),
             ];
-            if f.t3 {
+            if f.t3 || f.quote {
                 v.push(Riga::new("robot", tr("Agenti IA"), tr("Quanto resta di sessione e settimana"), Interruttore(c.schede.agenti), Config(|c, _| c.schede.agenti = !c.schede.agenti)));
             }
             vec![
@@ -319,15 +321,22 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             let mut ia = Vec::new();
             if f.t3 {
                 ia.push(Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.t3), Config(|c, _| c.t3 = !c.t3)));
+            }
+            if f.t3 || f.quote {
                 ia.push(Riga::new("robot", tr("Quota quasi finita"), tr("Quando un agente IA arriva al 90%"), Interruttore(c.avvisa.agenti), Config(|c, _| c.avvisa.agenti = !c.avvisa.agenti)));
             }
             if f.t3 || !f.terminale.is_empty() {
                 let qualcuno = c.t3 && f.t3 || f.terminale.iter().any(|t| t.1 == Stato::Acceso);
                 ia.push(Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(qualcuno));
                 ia.push(Riga::new("eye", tr("Mostra cosa chiedono"), tr("Il comando, il file o la domanda, sotto a chi aspetta"), Interruttore(c.chiedono), Config(|c, _| c.chiedono = !c.chiedono)).se(qualcuno));
-                let claude = f.terminale.iter().any(|t| STRUMENTI[t.0 as usize].nome == "Claude Code" && t.1 == Stato::Acceso);
+                let collegato = |n: &str| f.terminale.iter().any(|t| STRUMENTI[t.0 as usize].nome == n && t.1 == Stato::Acceso);
+                let (claude, codex) = (collegato("Claude Code"), collegato("Codex"));
                 let spiega = if claude { tr("Consenti, nega o scegli: per Claude Code, anche dentro T3 Code") } else { tr("Prima collega Claude Code qui sotto") };
-                ia.push(Riga::new("check-circle", tr("Rispondi dal notch"), spiega, Interruttore(c.rispondi && claude), Config(|c, _| c.rispondi = !c.rispondi)).se(c.chiedono && claude));
+                ia.push(Riga::new("check-circle", tr("Rispondi dal notch"), spiega, Interruttore(c.rispondi && (claude || codex)), Config(|c, _| c.rispondi = !c.rispondi)).se(c.chiedono && (claude || codex)));
+                if codex {
+                    ia.push(Riga::new("logo:openai", tr("Rispondi anche a Codex"), tr("Se guardi altro hai 25 secondi per farlo da qui. Riapprovalo con /hooks"),
+                        Interruttore(c.rispondi && c.rispondi_codex), Config(|c, _| c.rispondi_codex = !c.rispondi_codex)).se(c.chiedono && c.rispondi));
+                }
                 v.push(g("", ia));
             }
             if !f.terminale.is_empty() || f.antigravity {
@@ -536,6 +545,7 @@ impl Fin {
             n.novita = g.novita.clone();
         }
         n.t3 = crate::t3::programma().is_some();
+        n.quote = crate::agenti::locali();
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
@@ -1059,7 +1069,14 @@ impl Fin {
             Zona::Riga(i, n) => {
                 let riga = self.riga(i).filter(|r| r.attiva)?;
                 match riga.fai {
-                    Fai::Config(f) => crate::cambia_config(&self.data, &self.cmd, |c| f(c, n as usize)),
+                    Fai::Config(f) => {
+                        let prima = self.fatti.cfg.rispondi_codex;
+                        crate::cambia_config(&self.data, &self.cmd, |c| f(c, n as usize));
+                        let cfg = self.data.lock().map(|g| g.config.clone()).unwrap_or_default();
+                        if cfg.rispondi_codex != prima {
+                            crate::attese::aggiorna_percorsi(&cfg);
+                        }
+                    }
                     Fai::Avvio => {
                         let si = !self.fatti.cfg.autostart;
                         if let Ok(mut g) = self.data.lock() {
@@ -1068,7 +1085,7 @@ impl Fin {
                         let _ = self.cmd.send(BackendCommand::Avvio(si));
                     }
                     Fai::Collega(n) => {
-                        STRUMENTI[n as usize].collega(!self.fatti.terminale.iter().any(|t| *t == (n, Stato::Acceso)));
+                        STRUMENTI[n as usize].collega(!self.fatti.terminale.iter().any(|t| *t == (n, Stato::Acceso)), &self.fatti.cfg);
                     }
                     Fai::Agente(n) => {
                         let nuovo = (n as usize).checked_sub(1).and_then(|i| self.fatti.agenti.get(i)).map(|a| a.chiave()).unwrap_or_default();

@@ -42,7 +42,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{POINT, COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
@@ -61,7 +61,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
+    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
     GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW,
     SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_TRANSPARENT, LoadCursorW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
@@ -167,6 +167,14 @@ pub fn cambia_config(data: &SharedData, cmd_tx: &Sender<BackendCommand>, f: impl
 pub fn fa(quanto: std::time::Duration) -> Instant {
     let ora = Instant::now();
     ora.checked_sub(quanto).unwrap_or(ora)
+}
+
+fn cursore() -> POINT {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    p
 }
 
 fn a_batteria() -> bool {
@@ -378,7 +386,7 @@ struct UiState {
     cursor_inside: bool,
     hover_dwell_since: Option<Instant>,
     /// Dopo un clic sulla bolla il mouse si trova sulla pillola, ma non è lì per aprire il pannello: finché non se ne va, resta chiuso
-    dalla_bolla: bool,
+    dalla_bolla: Option<(POINT, Instant)>,
     leave_grace_since: Option<Instant>,
     expanded_hover: bool,
     user_hidden: bool,
@@ -539,7 +547,7 @@ impl UiState {
         let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
         let nuove: Vec<u64> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.id).collect();
         let aspettano: Vec<_> = t3::in_attesa(&d).collect();
-        self.dalla_bolla = true;
+        self.dalla_bolla = Some((cursore(), Instant::now()));
         match self.motion.satellite {
             // Chi aspetta viene prima di chi lavora. Se sono in tanti le righe tornano fuori, così si sceglie
             // Se è uno solo e gli si può rispondere da qui si apre la richiesta, altrimenti la chat
@@ -565,8 +573,17 @@ impl UiState {
             }
             _ => self.apri_notifiche(),
         }
-        self.dalla_bolla = false;
+        self.dalla_bolla = None;
         self.expanded_hover = true;
+    }
+
+    /// Il mouse si è mosso, è uscito o rientrato. Appena premuta la bolla sparisce e la finestra si muove sotto al cursore: a Windows
+    /// sembra che esca e rientri, ma se è ancora lì non è cambiato niente.
+    fn scorda_bolla(&mut self) {
+        if self.dalla_bolla.is_some_and(|b| b.1.elapsed().as_millis() > 1200) {
+            let (p, ora) = (self.dalla_bolla.unwrap().0, cursore());
+            self.dalla_bolla = self.dalla_bolla.filter(|_| (p.x - ora.x).abs() + (p.y - ora.y).abs() < 6);
+        }
     }
 
     fn apri_notifiche(&mut self) {
@@ -660,10 +677,11 @@ impl UiState {
 
     fn tick_and_present(&mut self) {
         let now = Instant::now();
-        if self.dalla_bolla {
+        self.scorda_bolla();
+        if self.dalla_bolla.is_some() {
             // Sceso sulle righe: da qui in poi vale come sempre. Appena premuto non sono ancora sotto alla pillola
             if self.motion.piano > 0.0 && self.motion.avviso_cliccabile() {
-                self.dalla_bolla = false;
+                self.dalla_bolla = None;
             }
             self.hover_dwell_since = None;
         }
@@ -1101,6 +1119,7 @@ unsafe fn wnd_proc_inner(
                             ui.leave_grace_since = None;
                             if !ui.cursor_inside {
                                 ui.cursor_inside = true;
+                                ui.scorda_bolla();
                                 if !ui.expanded_hover
                                     && !ui.clic
                                     && !ui.motion.avviso_cliccabile()
@@ -1147,7 +1166,7 @@ unsafe fn wnd_proc_inner(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(ui) = guard.as_mut() {
                         ui.cursor_inside = false;
-                        ui.dalla_bolla = false;
+                        ui.scorda_bolla();
                         ui.hover_dwell_since = None;
                         if ui.drag_mode == DragMode::None {
                             ui.motion.set_cursor(0.0, 0.0, false);
@@ -2179,7 +2198,7 @@ fn main() {
                 last_present: Instant::now(),
                 cursor_inside: false,
                 hover_dwell_since: None,
-                dalla_bolla: false,
+                dalla_bolla: None,
                 leave_grace_since: None,
                 expanded_hover: false,
                 user_hidden: false,

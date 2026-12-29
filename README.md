@@ -91,7 +91,7 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 - No account, no telemetry.
 - It goes online for three things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city; lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on and send the title and artist of the song; and new versions, a look at this page on GitHub once a day, which you can turn off in *About*.
 - Clipboard history stays in memory and is gone when you quit.
-- AI usage is read from the files T3 Code already keeps on your PC. LiquidNotch never touches your accounts or tokens.
+- AI usage is read from the files T3 Code, Claude Code and Codex already keep on your PC. LiquidNotch never touches your accounts or tokens.
 - A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, and where its session log is. The note is deleted once you answer. Of the log, only the size is read.
 
 ## Good to know

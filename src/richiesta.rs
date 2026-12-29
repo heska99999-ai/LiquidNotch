@@ -62,6 +62,7 @@ impl Richiesta {
                 r.intera = false;
                 r
             }
+            "apply_patch" => Self::nuova(Che::File, &da_patch(s("command"), &std::env::var("USERPROFILE").unwrap_or_default())),
             _ if !s("command").is_empty() => {
                 let fuori = if a["dangerouslyDisableSandbox"] == true { format!("\n{}", tr("(fuori dalla sandbox)")) } else { String::new() };
                 Self::nuova(Che::Comando, &format!("{}{fuori}", s("command")))
@@ -195,6 +196,31 @@ fn in_casa(p: &str, casa: &str) -> String {
     }
 }
 
+/// Le modifiche di Codex: una riga per file. Quello che non si riconosce si mostra com'è.
+fn da_patch(p: &str, casa: &str) -> String {
+    let mut v: Vec<(String, usize, usize)> = Vec::new();
+    for l in p.lines() {
+        if let Some((che, file)) = l.strip_prefix("*** ").and_then(|l| l.split_once(": ")) {
+            let file = in_casa(file.trim(), casa);
+            match che {
+                "Add File" => v.push((tf("crea {}", &[&file]), 0, 0)),
+                "Delete File" => v.push((tf("elimina {}", &[&file]), 0, 0)),
+                "Update File" => v.push((file, 0, 0)),
+                "Move to" if !v.is_empty() => v.last_mut().unwrap().0 += &format!(" → {file}"),
+                _ => return p.into(),
+            }
+        } else if let Some(u) = v.last_mut() {
+            u.1 += l.starts_with('+') as usize;
+            u.2 += l.starts_with('-') as usize;
+        }
+    }
+    if v.is_empty() {
+        return p.into();
+    }
+    let righe = v.into_iter().map(|(f, piu, meno)| if piu + meno == 0 { f } else { format!("{f}  +{piu} −{meno}") });
+    righe.collect::<Vec<_>>().join("\n")
+}
+
 /// Toglie quello che potrebbe far leggere una cosa per un'altra. Dice anche se c'era.
 fn pulisci(s: &str) -> (String, bool) {
     let mut nascosti = false;
@@ -281,6 +307,17 @@ mod tests {
 
     fn comando(c: &str) -> Richiesta {
         ascoltata(Richiesta::dal_gancio(&json!({ "tool_name": "Bash", "tool_input": { "command": c } })).unwrap())
+    }
+
+    #[test]
+    fn le_modifiche_di_codex_si_leggono() {
+        let p = "*** Begin Patch\n*** Update File: C:\\u\\io\\a.txt\n@@\n-uno\n+due\n+tre\n*** Add File: b.txt\n+ciao\n*** Delete File: c.txt\n*** Update File: d.txt\n*** Move to: e.txt\n*** End Patch";
+        assert_eq!(da_patch(p, r"C:\u\io"), format!("~\\a.txt  +2 −1\n{}  +1 −0\n{}\nd.txt → e.txt", tf("crea {}", &[&"b.txt"]), tf("elimina {}", &[&"c.txt"])));
+        for strano in ["", "rm -rf /", "*** Begin Patch\n*** Altro File: x\n"] {
+            assert_eq!(da_patch(strano, ""), strano);
+        }
+        let r = Richiesta::dal_gancio(&json!({ "tool_name": "apply_patch", "tool_input": { "command": p } })).unwrap();
+        assert!(r.che == Che::File && r.intera);
     }
 
     #[test]

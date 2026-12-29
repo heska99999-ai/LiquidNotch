@@ -6,12 +6,13 @@
 //!
 //! Con Claude Code chi ha scritto il biglietto può restare ad aspettare: se sul notch si preme un pulsante riporta
 //! la risposta, e intanto la domanda resta aperta anche dove è stata fatta. Vale chi risponde prima. Da solo non
-//! decide mai niente.
+//! decide mai niente. Codex invece chiama il gancio prima di mostrare la sua finestra: lì si aspetta solo se l'utente
+//! l'ha acceso e sta guardando altro, e appena torna su Codex il gancio lo lascia chiedere come sempre.
 //!
 //! Quasi nessun agente avvisa quando si risponde. L'attesa finisce al primo di questi segni: il diario della
 //! sessione è cresciuto, l'agente ha fatto partire un comando, è arrivato un altro messaggio, l'agente si è chiuso.
 use std::collections::HashMap;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -24,15 +25,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::core::w;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    AllowSetForegroundWindow, EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
 };
 
 use crate::eventi::{annuncia, Tipo};
 use crate::lingua::tr;
 use crate::richiesta::Richiesta;
-use crate::state::SharedData;
+use crate::state::{AppConfig, SharedData};
 use crate::t3::Lavoro;
 
 /// Così cominciano i numeri delle conversazioni che vengono da qui, per distinguerle da quelle di T3 Code.
@@ -139,12 +141,12 @@ impl Strumento {
     }
 
     /// Accende o spegne il collegamento. In caso di dubbio lascia tutto com'è e dice di no.
-    pub fn collega(&self, si: bool) -> bool {
+    pub fn collega(&self, si: bool, cfg: &AppConfig) -> bool {
         let (Some(casa), Some(exe)) = (self.casa().filter(|d| d.is_dir()), questo_programma()) else { return false };
-        self.scrivi(&casa.join(self.file), &exe, si).is_some()
+        self.scrivi(&casa.join(self.file), &exe, si, cfg.rispondi_codex).is_some()
     }
 
-    fn scrivi(&self, p: &Path, exe: &str, si: bool) -> Option<()> {
+    fn scrivi(&self, p: &Path, exe: &str, si: bool, codex: bool) -> Option<()> {
         match self.modo {
             Modo::Voci(forma, eventi) => {
                 let prima = match std::fs::read(p) {
@@ -159,7 +161,7 @@ impl Strumento {
                 let originale = v.clone();
                 togli_voci(&mut v, self.chiave);
                 if si {
-                    metti_voci(&mut v, eventi, |evento| gancio_per(forma, self.chiave, exe, evento))?;
+                    metti_voci(&mut v, eventi, |dico| gancio_per(forma, self.chiave, exe, if codex && self.chiave == "codex" && dico == "chiede" { ASPETTA } else { dico }))?;
                 }
                 if v == originale {
                     return Some(());
@@ -241,7 +243,7 @@ fn gancio_per(forma: Forma, chiave: &str, exe: &str, dico: &str) -> Value {
             }
             g
         }
-        Forma::Riga => json!({ "type": "command", "command": format!("cmd /d /c \"{exe}\" {OPZIONE} {chiave} {dico}"), "timeout": 10 }),
+        Forma::Riga => json!({ "type": "command", "command": format!("cmd /d /c \"{exe}\" {OPZIONE} {chiave} {dico}"), "timeout": if dico == ASPETTA { PAZIENZA_CODEX.as_secs() + 20 } else { 10 } }),
         Forma::PowerShell => {
             json!({ "type": "command", "command": format!("& '{}' {OPZIONE} {chiave} {dico} | Out-Null", exe.replace('\'', "''")) })
         }
@@ -296,9 +298,10 @@ fn metti_voci(v: &mut Value, eventi: &[(&str, Option<&str>, &str)], gancio: impl
 }
 
 /// Il programma è stato spostato: chi era collegato deve trovarlo dov'è adesso.
-fn aggiorna_percorsi() {
+/// Lo stesso quando cambia come ci si deve collegare.
+pub fn aggiorna_percorsi(cfg: &AppConfig) {
     for s in STRUMENTI.iter().filter(|s| s.presente() && s.stato() == Stato::Acceso) {
-        s.collega(true);
+        s.collega(true, cfg);
     }
 }
 
@@ -306,6 +309,9 @@ fn aggiorna_percorsi() {
 
 /// Per quanti secondi si può aspettare una risposta: mezza giornata.
 const PAZIENZA: u32 = 43_200;
+/// Codex intanto non chiede da nessun'altra parte. Dopo mezzo minuto dice al modello che il comando è ancora fermo, e
+/// quello può chiudere il giro: prima di allora deve tornare a chiedere da sé.
+const PAZIENZA_CODEX: Duration = Duration::from_secs(25);
 
 /// Il biglietto lasciato da un agente che aspetta.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -383,7 +389,7 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
     let cfg = crate::monitors::config::load_config();
     crate::lingua::imposta(cfg.lingua);
     let chiede = Richiesta::dal_gancio(v).filter(|_| cfg.chiedono);
-    let resta = dico == ASPETTA && agente == "claude" && cfg.rispondi && chiede.is_some();
+    let resta = dico == ASPETTA && cfg.rispondi && chiede.is_some() && (agente == "claude" || agente == "codex" && cfg.rispondi_codex);
     let ospite = ambiente("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
     let proc = Processi::adesso();
     let antenati = proc.antenati(std::process::id());
@@ -393,8 +399,13 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
         thread = Some(ambiente("T3CODE_THREAD_ID").filter(|_| resta && cfg.t3 && ospite == "t3-code")?);
     }
     // Se nessuno può vedere la domanda (`claude -p`) l'agente resterebbe fermo ad aspettare il gancio
-    let resta = resta && (thread.is_some() || matches!(ospite.as_str(), "cli" | "claude-vscode"));
     let pid = antenati.iter().copied().find(|p| proc.nome(*p).is_some_and(|n| !e_shell(n))).unwrap_or(0);
+    // Codex tace finché il gancio non finisce: chi lo sta guardando deve trovare la sua finestra, non un programma fermo
+    let finestra = finestra_di(&proc, pid).filter(|_| agente == "codex");
+    let da = Instant::now();
+    let lascia = || agente == "codex" && (da.elapsed() > PAZIENZA_CODEX || !notch_aperto()
+        || finestra.is_none_or(|h| h == unsafe { GetForegroundWindow() } && davanti(&proc, pid)));
+    let resta = resta && if agente == "codex" { !lascia() } else { thread.is_some() || matches!(ospite.as_str(), "cli" | "claude-vscode") };
     let b = Biglietto {
         agente: agente.into(),
         cartella: campo(&["cwd"]).or_else(|| ambiente("GEMINI_CWD")).unwrap_or_default(),
@@ -420,7 +431,7 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
     std::fs::write(&tmp, serde_json::to_string(&b).ok()?).ok()?;
     std::fs::rename(&tmp, &p).ok()?;
     if resta {
-        let detto = attendi(&p, &b)?;
+        let detto = attendi(&p, &b, lascia)?;
         println!("{}", crate::richiesta::risposta(v, &detto)?);
     }
     Some(())
@@ -431,8 +442,14 @@ fn posto_risposta(p: &Path) -> PathBuf {
     p.with_extension("risposta")
 }
 
+/// Senza il notch aperto nessuno può premere niente.
+fn notch_aperto() -> bool {
+    unsafe { FindWindowW(w!("LiquidNotchV2WindowClass"), None).is_ok() }
+}
+
 /// Aspetta il pulsante premuto sul notch. Se il biglietto sparisce hanno risposto altrove: non c'è niente da dire.
-fn attendi(p: &Path, b: &Biglietto) -> Option<String> {
+/// Quando `lascia` dice di sì smette, ma l'attesa resta: la domanda la fa l'agente da lui.
+fn attendi(p: &Path, b: &Biglietto, lascia: impl Fn() -> bool) -> Option<String> {
     let r = posto_risposta(p);
     loop {
         std::thread::sleep(Duration::from_millis(120));
@@ -448,6 +465,12 @@ fn attendi(p: &Path, b: &Biglietto) -> Option<String> {
         }
         if b.pid != 0 && nascita(b.pid) != Some(b.nato) {
             let _ = std::fs::remove_file(p);
+            return None;
+        }
+        if lascia() {
+            let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+            std::fs::write(&tmp, serde_json::to_string(&Biglietto { ascolta: None, ..b.clone() }).ok()?).ok()?;
+            std::fs::rename(&tmp, p).ok()?;
             return None;
         }
     }
@@ -580,10 +603,42 @@ impl Ricordo {
         }
     }
 
+    /// Codex scrive anche mentre aspetta: ogni mezzo minuto si segna che il comando non è ancora finito e ci riprova.
+    /// Conta solo una riga che dice com'è andata.
+    fn mosso_codex(&mut self, eta: u64, diario: &Path) -> bool {
+        let dim = std::fs::metadata(diario).ok().map(|m| m.len());
+        if !self.mosso(eta, dim) {
+            return false;
+        }
+        let (Some(da), Some(a)) = (self.base, dim) else { return true };
+        if a < da || a - da > 8 << 20 {
+            return true;
+        }
+        let Ok(mut f) = std::fs::File::open(diario) else { return false };
+        let mut nuove = Vec::new();
+        if f.seek(SeekFrom::Start(da)).is_err() || f.take(a - da).read_to_end(&mut nuove).is_err() {
+            return false;
+        }
+        // L'ultima riga può essere a metà
+        nuove.truncate(nuove.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1));
+        self.base = Some(da + nuove.len() as u64);
+        nuove.split(|c| *c == b'\n').filter_map(|r| serde_json::from_slice::<Value>(r).ok()).any(|v| dice_com_e_andata(&v))
+    }
+
     /// `nuovi`: i processi avviati dall'agente dopo la domanda.
     fn riparte(&mut self, nuovi: &[u32], ora: Instant) -> bool {
         self.figli.retain(|p, _| nuovi.contains(p));
         nuovi.iter().any(|p| ora.duration_since(*self.figli.entry(*p).or_insert(ora)) >= RIPRESO)
+    }
+}
+
+/// Il risultato di un comando, oppure un giro finito, interrotto o cominciato da capo.
+fn dice_com_e_andata(v: &Value) -> bool {
+    let p = &v["payload"];
+    match p["type"].as_str().unwrap_or_default() {
+        t if t.ends_with("_output") => !p["output"].to_string().contains("Script running with cell ID"),
+        "message" => p["role"] == "user",
+        t => ["task_complete", "turn_complete", "turn_aborted", "task_started", "turn_started", "user_message"].contains(&t),
     }
 }
 
@@ -605,8 +660,15 @@ fn finita(b: &Biglietto, r: &mut Ricordo, proc: &Processi, ora_ms: u64) -> bool 
     } else if nascita(b.pid) != Some(b.nato) {
         return true;
     }
-    let dim = b.diario.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
-    if r.mosso(eta, dim) {
+    if b.agente == "codex" {
+        // Finché il gancio ascolta Codex sta fermo lì ad aspettarlo
+        if b.ascolta.is_some_and(|(p, n)| nascita(p) == Some(n)) {
+            return false;
+        }
+        if b.diario.as_ref().is_some_and(|p| r.mosso_codex(eta, p)) {
+            return true;
+        }
+    } else if r.mosso(eta, b.diario.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len())) {
         return true;
     }
     let nuovi: Vec<u32> = proc.figli(b.pid).filter(|_| b.pid != 0).filter(|f| nascita(*f).is_some_and(|n| in_ms(n) > b.inizio + 1000)).collect();
@@ -637,7 +699,7 @@ pub fn in_breve(titolo: &str) -> &str {
 
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
-        aggiorna_percorsi();
+        aggiorna_percorsi(&data.lock().map(|g| g.config.clone()).unwrap_or_default());
         let Some(dir) = cassetta() else { return };
         let mut ricordi = HashMap::new();
         let mut antigravity = Antigravity::default();
@@ -1153,22 +1215,53 @@ mod tests {
         let suo = "{\n  \"zeta\": 1,\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"suona.exe\"\n          }\n        ]\n      }\n    ]\n  },\n  \"alfa\": \"è\"\n}\n";
         for s in STRUMENTI.iter().filter(|s| matches!(s.modo, Modo::Voci(..))) {
             std::fs::write(&p, suo).unwrap();
-            s.scrivi(&p, EXE, true).unwrap();
+            s.scrivi(&p, EXE, true, false).unwrap();
             let v = leggi_json(&std::fs::read(&p).unwrap()).unwrap();
             assert!(ha_voci(&v, s.chiave), "{}", s.nome);
             assert_eq!(v["hooks"].to_string().matches("suona.exe").count(), 1, "{}", s.nome);
             // Due volte non raddoppia, e con il programma altrove cambia solo il percorso
             let una = std::fs::read(&p).unwrap();
-            s.scrivi(&p, EXE, true).unwrap();
+            s.scrivi(&p, EXE, true, false).unwrap();
             assert_eq!(std::fs::read(&p).unwrap(), una);
-            s.scrivi(&p, r"D:\qui.exe", true).unwrap();
+            s.scrivi(&p, r"D:\qui.exe", true, false).unwrap();
             let v = leggi_json(&std::fs::read(&p).unwrap()).unwrap();
             assert!(!v.to_string().contains("Program Files") && v.to_string().contains("qui.exe"));
             // Tolto, il file è identico a prima: stesso ordine, stesse voci sue
-            s.scrivi(&p, EXE, false).unwrap();
+            s.scrivi(&p, EXE, false, false).unwrap();
             assert_eq!(std::fs::read_to_string(&p).unwrap(), suo, "{}", s.nome);
             assert_eq!(std::fs::read_to_string(accanto(&p, "prima-di-liquidnotch")).unwrap(), suo);
         }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn codex_aspetta_solo_se_glielo_si_chiede() {
+        let d = prova("codex");
+        let p = d.join("hooks.json");
+        let leggi = |si| {
+            strumento("codex").scrivi(&p, EXE, true, si).unwrap();
+            let v = leggi_json(&std::fs::read(&p).unwrap()).unwrap();
+            let g = &v["hooks"]["PermissionRequest"];
+            assert_eq!(g.as_array().unwrap().len(), 1);
+            let g = &g[0]["hooks"][0];
+            (g["command"].as_str().unwrap().rsplit(' ').next().unwrap().to_string(), g["timeout"].as_u64().unwrap(), v["hooks"]["Stop"][0]["hooks"][0]["timeout"].as_u64())
+        };
+        assert_eq!(leggi(false), ("chiede".into(), 10, Some(10)));
+        assert_eq!(leggi(true), ("aspetta".into(), 45, Some(10)));
+        assert_eq!(leggi(false).0, "chiede");
+        // Agli altri non cambia niente
+        strumento("claude").scrivi(&p, EXE, true, false).unwrap();
+        let prima = std::fs::read(&p).unwrap();
+        strumento("claude").scrivi(&p, EXE, true, true).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), prima);
+        // Si torna a guardare Codex: il gancio se ne va, ma l'attesa resta
+        let io = std::process::id();
+        let b = Biglietto { agente: "codex".into(), pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms(), ascolta: Some((io, 1)), ..Default::default() };
+        let p = d.join("codex-1.json");
+        std::fs::write(&p, serde_json::to_string(&b).unwrap()).unwrap();
+        assert_eq!(attendi(&p, &b, || true), None);
+        let resta = leggi_cassetta(&d).into_iter().find(|x| x.0 == p).unwrap().1;
+        assert_eq!(resta, Biglietto { ascolta: None, ..b });
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1179,7 +1272,7 @@ mod tests {
         for testo in ["{ // commento\n \"a\": 1 }", "{\"a\":", "[1]", "{\"hooks\": 3}", "{\"hooks\": {\"Stop\": {}, \"Notification\": {}, \"PermissionRequest\": {}}}"] {
             for s in STRUMENTI.iter().filter(|s| matches!(s.modo, Modo::Voci(..))) {
                 std::fs::write(&p, testo).unwrap();
-                assert!(s.scrivi(&p, EXE, true).is_none(), "{testo}");
+                assert!(s.scrivi(&p, EXE, true, false).is_none(), "{testo}");
                 assert_eq!(std::fs::read_to_string(&p).unwrap(), testo);
             }
         }
@@ -1191,12 +1284,12 @@ mod tests {
         let d = prova("nostri");
         for s in STRUMENTI.iter().filter(|s| !matches!(s.modo, Modo::Voci(..))) {
             let p = d.join(s.chiave).join(s.file);
-            s.scrivi(&p, EXE, true).unwrap();
+            s.scrivi(&p, EXE, true, false).unwrap();
             let t = std::fs::read_to_string(&p).unwrap();
             assert!(t.contains(r"C:\\Program Files\\L'app\\LiquidNotch.exe") && t.contains(s.chiave) && !t.contains('@'), "{t}");
-            s.scrivi(&p, EXE, false).unwrap();
+            s.scrivi(&p, EXE, false, false).unwrap();
             assert!(!p.exists());
-            s.scrivi(&p, EXE, false).unwrap();
+            s.scrivi(&p, EXE, false, false).unwrap();
         }
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -1219,6 +1312,27 @@ mod tests {
         // Un diario che non si legge non vuol dire niente
         assert!(!r.mosso(61_000, None));
         assert!(r.mosso(62_000, Some(31)));
+    }
+
+    #[test]
+    fn codex_scrive_anche_mentre_aspetta() {
+        let d = prova("codex-diario");
+        let p = d.join("d.jsonl");
+        let scrivi = |t: &str| std::io::Write::write_all(&mut std::fs::OpenOptions::new().append(true).create(true).open(&p).unwrap(), t.as_bytes()).unwrap();
+        scrivi("{\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\"}}\n");
+        let mut r = Ricordo::default();
+        assert!(!r.mosso_codex(2000, &p));
+        // Dopo mezzo minuto dice che è ancora fermo, e torna ad aspettare
+        scrivi("{\"payload\":{\"type\":\"custom_tool_call_output\",\"output\":[{\"text\":\"Script running with cell ID 1\\nWall time 31.1 seconds\"}]}}\n{\"payload\":{\"type\":\"token_count\"}}\n");
+        assert!(!r.mosso_codex(33_000, &p));
+        scrivi("{\"payload\":{\"type\":\"function_call\",\"name\":\"wait\"}}\n{\"payload\":{\"type\":\"function_call_out");
+        assert!(!r.mosso_codex(34_000, &p) && !r.mosso_codex(35_000, &p));
+        // La riga lasciata a metà, una volta intera, dice com'è andata
+        scrivi("put\",\"output\":\"Script completed\"}}\n");
+        assert!(r.mosso_codex(36_000, &p));
+        let v = |t: &str| dice_com_e_andata(&json!({ "payload": { "type": t } }));
+        assert!(v("turn_aborted") && v("task_complete") && !v("reasoning") && !v("agent_message"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1269,7 +1383,7 @@ mod tests {
         let (p, b) = lascia("claude-1", ora, None);
         let filo1 = format!("cli:claude-1:{ora}");
         assert_eq!(passa(), (1, vec![(filo1.clone(), Some(filo1.as_str().into()))]));
-        let gancio = std::thread::spawn({ let (p, b) = (p.clone(), b.clone()); move || attendi(&p, &b) });
+        let gancio = std::thread::spawn({ let (p, b) = (p.clone(), b.clone()); move || attendi(&p, &b, || false) });
         rispondi_in(&d, &filo1, &filo1, "si", &data).unwrap();
         assert_eq!(gancio.join().unwrap().as_deref(), Some("si"));
         assert!(!p.exists() && !posto_risposta(&p).exists());
@@ -1277,11 +1391,11 @@ mod tests {
         // Una risposta per la richiesta di prima non vale per quella dopo
         let (p, b) = lascia("claude-1", ora + 1, None);
         rispondi_in(&d, &filo1, &filo1, "si", &data).unwrap();
-        assert_eq!(attendi(&p, &b), None);
+        assert_eq!(attendi(&p, &b, || false), None);
         // Hanno risposto altrove: il biglietto sparisce e il gancio se ne va zitto
         let (p, b) = lascia("claude-1", ora + 2, None);
         std::fs::remove_file(&p).unwrap();
-        assert_eq!(attendi(&p, &b), None);
+        assert_eq!(attendi(&p, &b, || false), None);
         // In T3 Code la riga la mette lui. Due richieste insieme: risposto alla prima, aspetta ancora
         data.lock().unwrap().t3 = vec![Lavoro { thread: "t".into(), titolo: "t".into(), chi: "Claude".into(), inizio: 0, aspetta: true }];
         lascia("claude-2", ora - 9000, Some("t"));

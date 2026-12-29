@@ -1,8 +1,11 @@
 //! Quanto resta agli agenti IA: sessione, settimana e quando si azzerano. Lo sa già T3 Code, che lo tiene in un
-//! file per ogni agente: qui si legge soltanto quello. Niente account, niente token, niente rete.
+//! file per ogni agente. Senza T3 Code, o se è chiuso da un po', vale l'ultima quota che Claude Code e Codex si sono
+//! segnati per conto loro. Qui si leggono soltanto quei file: niente account, niente token, niente rete.
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::eventi::{annuncia, Tipo};
@@ -205,8 +208,152 @@ fn tutti(d: &Path) -> Vec<Agente> {
         .map(|f| f.path()).collect();
     file.sort();
     let mut v: Vec<Agente> = file.iter().filter_map(|p| serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()).flat_map(|v: Value| leggi(&v)).collect();
-    v.sort_by(|a, b| (!a.gruppo.is_empty(), &a.nome, &a.gruppo).cmp(&(!b.gruppo.is_empty(), &b.nome, &b.gruppo)));
+    ordina(&mut v);
     v
+}
+
+// ── Senza T3 Code ────────────────────────────────────────────────────────────
+
+/// Per quanto una lettura di T3 Code basta e avanza: la rifà ogni cinque minuti.
+const FRESCA: i64 = 600;
+/// Una quota letta così tanto tempo fa non è di un agente che si usa.
+const SCADUTA: i64 = 7 * 86400;
+/// Quanto si legge dal fondo di un diario di Codex: possono pesare decine di MB.
+const CODA: u64 = 512 << 10;
+
+/// Dove un agente tiene le sue cose, se c'è.
+fn casa(variabile: &str, di_solito: &str) -> Option<PathBuf> {
+    match std::env::var_os(variabile).filter(|v| !v.is_empty()) {
+        Some(d) => Some(PathBuf::from(d)),
+        None => Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(di_solito)),
+    }
+}
+
+fn file_claude() -> Option<PathBuf> {
+    Some(casa("CLAUDE_CONFIG_DIR", "")?.join(".claude.json"))
+}
+
+fn diari_codex() -> Option<PathBuf> {
+    Some(casa("CODEX_HOME", ".codex")?.join("sessions"))
+}
+
+/// Su questo PC c'è qualcuno che si segna le quote anche senza T3 Code?
+pub fn locali() -> bool {
+    file_claude().is_some_and(|p| p.is_file()) || diari_codex().is_some_and(|p| p.is_dir())
+}
+
+/// Claude Code si segna l'ultima risposta del comando /usage. Del suo file si guarda solo quella voce.
+fn di_claude(testo: &[u8]) -> Option<Agente> {
+    #[derive(Deserialize)]
+    struct Suo {
+        #[serde(rename = "cachedUsageUtilization")]
+        uso: Option<Value>,
+    }
+    let u = serde_json::from_slice::<Suo>(testo).ok()?.uso?;
+    let limiti: Vec<Limite> = [("five_hour", 300), ("seven_day", 10080)].into_iter().filter_map(|(k, minuti)| {
+        let w = &u["utilization"][k];
+        let usato = w["utilization_precise"].as_f64().or(w["utilization"].as_f64())? as f32;
+        Some(Limite { minuti, usato, azzera: w["resets_at"].as_str().and_then(istante) })
+    }).collect();
+    let letto = u["fetchedAtMs"].as_i64()? / 1000;
+    (!limiti.is_empty()).then(|| Agente { nome: "Claude".into(), gruppo: String::new(), limiti, istanza: "claudeAgent".into(), letto })
+}
+
+/// Codex scrive le quote nel diario dopo ogni risposta: vale l'ultima.
+fn di_codex(coda: &str) -> Option<Agente> {
+    coda.lines().rev().filter(|l| l.contains("\"rate_limits\":{")).find_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let r = &v["payload"]["rate_limits"];
+        // Le altre quote sono di prove o di modelli a parte
+        if r["limit_id"].as_str().is_some_and(|i| i != "codex") {
+            return None;
+        }
+        let mut limiti: Vec<Limite> = ["primary", "secondary"].into_iter().filter_map(|k| {
+            let w = &r[k];
+            Some(Limite { minuti: w["window_minutes"].as_i64().unwrap_or(0), usato: w["used_percent"].as_f64()? as f32, azzera: w["resets_at"].as_i64() })
+        }).collect();
+        limiti.sort_by_key(|l| l.minuti);
+        let letto = v["timestamp"].as_str().and_then(istante)?;
+        (!limiti.is_empty()).then(|| Agente { nome: "Codex".into(), gruppo: String::new(), limiti, istanza: "codex".into(), letto })
+    })
+}
+
+fn coda(p: &Path, quanto: u64) -> Option<String> {
+    let mut f = std::fs::File::open(p).ok()?;
+    let n = f.metadata().ok()?.len();
+    f.seek(SeekFrom::Start(n.saturating_sub(quanto))).ok()?;
+    let mut b = Vec::new();
+    f.take(quanto).read_to_end(&mut b).ok()?;
+    Some(String::from_utf8_lossy(&b).into_owned())
+}
+
+/// Gli ultimi diari toccati. Le cartelle sono anno, mese e giorno: bastano gli ultimi giorni in cui lo si è usato.
+fn ultimi_diari(d: &Path) -> Vec<(SystemTime, PathBuf)> {
+    let sotto = |d: &Path| {
+        let mut v: Vec<PathBuf> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.is_dir()).collect();
+        v.sort_by(|a, b| b.cmp(a));
+        v
+    };
+    let giorni = sotto(d).into_iter().take(2).flat_map(|a| sotto(&a).into_iter().take(2)).flat_map(|m| sotto(&m)).take(4);
+    let mut v: Vec<(SystemTime, PathBuf)> = giorni.flat_map(|g| std::fs::read_dir(g).into_iter().flatten().flatten())
+        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).filter(|f| f.1.extension().is_some_and(|e| e == "jsonl")).collect();
+    v.sort_by(|a, b| b.cmp(a));
+    v.truncate(3);
+    v
+}
+
+/// Quello che si è letto senza T3 Code, e da file di quando.
+#[derive(Default)]
+struct Locali {
+    claude: (Option<SystemTime>, Option<Agente>),
+    codex: (Vec<(SystemTime, PathBuf)>, Option<Agente>),
+    giri: u32,
+}
+
+impl Locali {
+    /// Rilegge solo ciò che è cambiato, e solo se serve.
+    fn aggiorna(&mut self, di_t3: &[Agente]) {
+        let serve = |i: &str| !di_t3.iter().any(|a| a.istanza == i && adesso() - a.letto < FRESCA);
+        if serve("claudeAgent") {
+            let p = file_claude();
+            let quando = p.as_ref().and_then(|p| p.metadata().ok()?.modified().ok());
+            if quando != self.claude.0 {
+                self.claude.0 = quando;
+                // A metà di una scrittura non si legge: resta quello di prima
+                if let Some(a) = p.and_then(|p| di_claude(&std::fs::read(p).ok()?)) {
+                    self.claude.1 = Some(a);
+                }
+            }
+        }
+        if serve("codex") && self.giri % 6 == 0 {
+            let v = diari_codex().map(|d| ultimi_diari(&d)).unwrap_or_default();
+            if v != self.codex.0 {
+                self.codex = (v.clone(), v.iter().find_map(|(_, p)| di_codex(&coda(p, CODA)?)).or(self.codex.1.take()));
+            }
+        }
+        self.giri = self.giri.wrapping_add(1);
+    }
+
+    fn tutti(&self) -> impl Iterator<Item = &Agente> {
+        self.claude.1.iter().chain(self.codex.1.iter()).filter(|a| adesso() - a.letto < SCADUTA)
+    }
+}
+
+/// T3 Code resta la fonte; dell'agente che non conosce, o che non guarda da un po', vale la lettura più recente.
+fn unisci<'a>(mut v: Vec<Agente>, locali: impl Iterator<Item = &'a Agente>) -> Vec<Agente> {
+    for l in locali {
+        match v.iter_mut().find(|a| a.istanza == l.istanza) {
+            Some(a) if l.letto > a.letto + FRESCA => (a.limiti, a.letto) = (l.limiti.clone(), l.letto),
+            Some(_) => {}
+            None => v.push(l.clone()),
+        }
+    }
+    ordina(&mut v);
+    v
+}
+
+fn ordina(v: &mut [Agente]) {
+    v.sort_by(|a, b| (!a.gruppo.is_empty(), &a.nome, &a.gruppo).cmp(&(!b.gruppo.is_empty(), &b.nome, &b.gruppo)));
 }
 
 fn firma(d: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
@@ -234,35 +381,38 @@ fn quasi_finiti<'a>(v: &'a [Agente], detti: &mut Vec<(String, i64, i64)>) -> Vec
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
         let (mut prima, mut detti, mut primo_giro) = (Vec::new(), Vec::new(), true);
+        let (mut di_t3, mut suoi, mut ultimi) = (Vec::new(), Locali::default(), None);
         loop {
             let (vede, avvisa, rimasta) = data.lock().map(|g| (g.config.schede.agenti, g.config.avvisa.agenti, g.config.quota_rimasta)).unwrap_or_default();
-            match cartella().filter(|_| vede || avvisa) {
-                Some(d) => {
-                    let f = firma(&d);
-                    if f != prima {
-                        prima = f;
-                        let v = tutti(&d);
-                        for (a, l) in quasi_finiti(&v, &mut detti) {
-                            // All'avvio si prende nota e basta
-                            if avvisa && !primo_giro {
-                                let sotto = match l.quando() {
-                                    _ if !a.gruppo.is_empty() => format!("{} · {}", a.gruppo, l.nome()),
-                                    Some(q) => format!("{} · {}", l.nome(), tf("si azzera tra {}", &[&q])),
-                                    None => l.nome(),
-                                };
-                                let n = l.quota(rimasta).numero();
-                                let titolo = if rimasta { tf("{}: resta il {}", &[&a.nome, &n]) } else { tf("{} al {}", &[&a.nome, &n]) };
-                                annuncia(&data, Tipo::Quota, titolo, sotto, "");
-                            }
+            if vede || avvisa {
+                let f = cartella().map(|d| firma(&d)).unwrap_or_default();
+                if f != prima {
+                    prima = f;
+                    di_t3 = cartella().map(|d| tutti(&d)).unwrap_or_default();
+                }
+                suoi.aggiorna(&di_t3);
+                let v = unisci(di_t3.clone(), suoi.tutti());
+                if ultimi.as_ref() != Some(&v) {
+                    for (a, l) in quasi_finiti(&v, &mut detti) {
+                        // All'avvio si prende nota e basta
+                        if avvisa && !primo_giro {
+                            let sotto = match l.quando() {
+                                _ if !a.gruppo.is_empty() => format!("{} · {}", a.gruppo, l.nome()),
+                                Some(q) => format!("{} · {}", l.nome(), tf("si azzera tra {}", &[&q])),
+                                None => l.nome(),
+                            };
+                            let n = l.quota(rimasta).numero();
+                            let titolo = if rimasta { tf("{}: resta il {}", &[&a.nome, &n]) } else { tf("{} al {}", &[&a.nome, &n]) };
+                            annuncia(&data, Tipo::Quota, titolo, sotto, "");
                         }
-                        primo_giro = false;
-                        pubblica(&data, v);
                     }
+                    primo_giro = false;
+                    pubblica(&data, v.clone());
+                    ultimi = Some(v);
                 }
-                None => {
-                    prima.clear();
-                    pubblica(&data, Vec::new());
-                }
+            } else if ultimi.take().is_some() {
+                (prima, suoi) = (Vec::new(), Locali::default());
+                pubblica(&data, Vec::new());
             }
             std::thread::sleep(Duration::from_secs(5));
         }
@@ -304,6 +454,38 @@ mod tests {
         if let Some(d) = cartella() {
             println!("dal vivo: {:?}", tutti(&d));
         }
+    }
+
+    #[test]
+    fn senza_t3_code_si_legge_quello_che_si_segnano_loro() {
+        let claude = br#"{"altro": {"cachedUsageUtilization": 1}, "cachedUsageUtilization": {"fetchedAtMs": 1798587518372, "utilization": {
+            "five_hour": {"utilization": 18, "utilization_precise": 17.5, "resets_at": "2026-12-30T03:30:00+00:00"},
+            "seven_day": {"utilization": 82, "resets_at": "2027-01-03T02:00:00+00:00"}, "seven_day_opus": null}}}"#;
+        let c = di_claude(claude).unwrap();
+        assert_eq!((c.letto, c.limiti.iter().map(|l| (l.minuti, l.usato)).collect::<Vec<_>>()), (1798587518, vec![(300, 17.5), (10080, 82.0)]));
+        assert_eq!(c.limiti[0].azzera, istante("2026-12-30T03:30:00Z"));
+        assert!(di_claude(b"{}").is_none() && di_claude(b"{\"cachedUsageUtilization\": {").is_none());
+        let riga = |ora: &str, limiti: &str| format!("{{\"timestamp\":\"2026-12-29T{ora}:00.000Z\",\"payload\":{{\"type\":\"token_count\",\"rate_limits\":{limiti}}}}}\n");
+        let w = |u, m| format!("{{\"used_percent\":{u},\"window_minutes\":{m},\"resets_at\":4000000000}}");
+        let mut diario = String::from("ezzo di riga tagliata\"rate_limits\":{\n");
+        diario += &riga("10:00", &format!("{{\"limit_id\":\"codex\",\"primary\":{},\"secondary\":{}}}", w(5.0, 300), w(1.0, 10080)));
+        diario += &riga("11:00", &format!("{{\"primary\":{},\"secondary\":{}}}", w(40.5, 10080), w(12.0, 300)));
+        diario += &riga("12:00", &format!("{{\"limit_id\":\"premium\",\"primary\":{},\"secondary\":null}}", w(99.0, 300)));
+        diario += &riga("13:00", "{\"limit_id\":\"codex\",\"primary\":null,\"secondary\":null}");
+        diario += &riga("14:00", "null");
+        let x = di_codex(&diario).unwrap();
+        assert_eq!((x.letto, x.limiti.iter().map(|l| (l.minuti, l.usato)).collect::<Vec<_>>()), (istante("2026-12-29T11:00:00Z").unwrap(), vec![(300, 12.0), (10080, 40.5)]));
+        assert!(di_codex("").is_none());
+        // T3 Code non conosce Codex, e Claude non lo guarda da un pezzo
+        let vecchio = Agente { letto: c.letto - 3600, limiti: vec![Limite { usato: 1.0, ..c.limiti[0].clone() }], ..c.clone() };
+        let v = unisci(vec![vecchio.clone()], [&c, &x].into_iter());
+        assert_eq!(v.iter().map(|a| (a.nome.as_str(), a.limiti[0].usato)).collect::<Vec<_>>(), [("Claude", 17.5), ("Codex", 12.0)]);
+        // Letture della stessa ora: vale quella di T3 Code
+        let v = unisci(vec![Agente { letto: c.letto - 60, ..vecchio }], [&c].into_iter());
+        assert_eq!(v[0].limiti[0].usato, 1.0);
+        let mut l = Locali::default();
+        l.aggiorna(&[]);
+        println!("dal vivo: {:?}", l.tutti().collect::<Vec<_>>());
     }
 
     #[test]

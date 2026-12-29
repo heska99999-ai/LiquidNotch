@@ -97,6 +97,8 @@ pub struct AppConfig {
     pub chiedono: bool,
     /// E gli si può rispondere da lì
     pub rispondi: bool,
+    /// Anche a Codex, che intanto non mostra la sua finestra: per questo va acceso apposta
+    pub rispondi_codex: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -255,6 +257,7 @@ impl Default for AppConfig {
             annunciata: String::new(),
             chiedono: true,
             rispondi: true,
+            rispondi_codex: false,
         }
     }
 }
