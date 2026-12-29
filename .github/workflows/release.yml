@@ -1,0 +1,26 @@
+# A tag v* makes a draft release with the zip that is given out.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  draft:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo test --locked
+      - name: Build the zip
+        shell: powershell
+        run: |
+          if (-not (Select-String -Path Cargo.toml -SimpleMatch "version = `"$($env:TAG.TrimStart('v'))`"" -Quiet)) { throw "Cargo.toml does not say $env:TAG" }
+          .\condividi.ps1
+          Copy-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'LiquidNotch.zip') .
+          (Get-FileHash LiquidNotch.zip).Hash
+      - shell: bash
+        run: gh release create "$TAG" LiquidNotch.zip --draft --verify-tag --title "LiquidNotch ${TAG#v}" --notes-file "docs/releases/$TAG.md"
