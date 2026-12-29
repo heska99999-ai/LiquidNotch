@@ -115,6 +115,8 @@ pub fn glifo(nome: &str) -> Option<(Option<char>, char, Modo)> {
         "bell-ringing" => (Some('\u{e5e8}'), '\u{e5e9}', Velo),
         "hourglass-medium" => (Some('\u{e2b8}'), '\u{e2b9}', Velo),
         "flag-checkered" => (Some('\u{ea38}'), '\u{ea39}', Velo),
+        "arrows-clockwise" => (Some('\u{e094}'), '\u{e095}', Velo),
+        "download-simple" => (Some('\u{e20c}'), '\u{e20d}', Velo),
         "arrows-down-up" => (Some('\u{e098}'), '\u{e099}', Velo),
         "battery-charging" => (Some('\u{e0ba}'), '\u{e0bb}', Velo),
         "battery-full" => (Some('\u{e0c0}'), '\u{e0c1}', Velo),

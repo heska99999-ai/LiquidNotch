@@ -60,6 +60,9 @@ pub enum Tipo {
     Staccata,
     /// Batteria quasi a terra
     Scarica,
+    /// C'è una versione nuova di LiquidNotch
+    Aggiorna,
+    Aggiornato,
 }
 
 impl Tipo {
@@ -82,12 +85,13 @@ impl Tipo {
             Tipo::Schermata => 13,
             Tipo::Quota => 14,
             Tipo::InCarica | Tipo::Staccata | Tipo::Scarica => 15,
+            Tipo::Aggiorna | Tipo::Aggiornato => 16,
         }
     }
 
     /// Ha un suo interruttore: non dipende da "Attività dal vivo".
     pub fn proprio(self) -> bool {
-        matches!(self.gruppo(), 10..=12 | 14 | 15)
+        matches!(self.gruppo(), 10..=12 | 14..=16)
     }
 
     /// Acceso nelle impostazioni?
@@ -106,7 +110,7 @@ impl Tipo {
 
     /// Merita di scendere anche sopra a un gioco: non volume, brani e Bloc Maiusc.
     pub fn in_gioco(self) -> bool {
-        self.proprio() || matches!(self.gruppo(), 2 | 5 | 13)
+        self.gruppo() != 16 && (self.proprio() || matches!(self.gruppo(), 2 | 5 | 13))
     }
 
     /// Per quanti secondi vale ancora la pena mostrarlo (es. eravamo nascosti dietro a un gioco).
@@ -124,7 +128,7 @@ impl Tipo {
             Tipo::Scaricato => 4.5,
             Tipo::T3Finito | Tipo::T3Errore => 7.0,
             Tipo::T3Aspetta | Tipo::Partita => 12.0,
-            Tipo::Allarme | Tipo::Quota | Tipo::Scarica => 8.0,
+            Tipo::Allarme | Tipo::Quota | Tipo::Scarica | Tipo::Aggiorna | Tipo::Aggiornato => 8.0,
             Tipo::Schermata => 6.0,
             Tipo::Brano | Tipo::Audio | Tipo::Disco | Tipo::Controller | Tipo::Sblocco => 3.0,
             _ if self.breve() => 1.5,
@@ -135,13 +139,13 @@ impl Tipo {
     pub fn tinta(self) -> Option<[u8; 3]> {
         match self {
             Tipo::Brano => None,
-            Tipo::Audio | Tipo::Scaricato | Tipo::Schermata => Some(ACCENTO),
+            Tipo::Audio | Tipo::Scaricato | Tipo::Schermata | Tipo::Aggiorna => Some(ACCENTO),
             Tipo::Controller => Some(VIOLA),
             Tipo::Disco | Tipo::Sblocco | Tipo::Maiusc | Tipo::UsaCam => Some(VERDE),
             Tipo::MicAcceso | Tipo::UsaMic => Some(ARANCIO),
             Tipo::T3Finito => Some(VERDE),
             Tipo::T3Aspetta | Tipo::Quota | Tipo::Scarica => Some(ARANCIO),
-            Tipo::InCarica => Some(VERDE),
+            Tipo::InCarica | Tipo::Aggiornato => Some(VERDE),
             Tipo::Staccata => Some(ACCENTO),
             Tipo::Partita => Some(VIOLA),
             Tipo::MicSpento | Tipo::T3Errore | Tipo::Allarme => Some(ROSSO),

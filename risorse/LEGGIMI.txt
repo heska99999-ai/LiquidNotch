@@ -7,7 +7,8 @@ INSTALL
    It happens because the program has no paid digital signature.
 
 UPDATE
-Right-click the notch and choose Quit, replace LiquidNotch.exe with the new one, open it.
+When a new version is out the notch tells you: open Settings, About, and press Update.
+By hand: right-click the notch and choose Quit, replace LiquidNotch.exe with the new one, open it.
 Your settings and shelf files stay where they are.
 
 GOOD TO KNOW
@@ -15,8 +16,8 @@ GOOD TO KNOW
 - GPU temperature needs an NVIDIA card. CPU temperature needs MSI Afterburner running.
 - In games it hides and only drops down for alerts. It can't show over "exclusive" full screen:
   use borderless mode.
-- It goes online only for the weather (open-meteo.com) and, if you turn them on, song
-  lyrics (lrclib.net).
+- It goes online only for the weather (open-meteo.com), to see if there is a new version
+  (github.com, you can turn it off) and, if you turn them on, song lyrics (lrclib.net).
 
 REMOVE
 Turn off "Start with Windows" and any connected terminal agents in the settings, right-click the notch and choose Quit.
@@ -32,7 +33,8 @@ INSTALLARE
    "Esegui comunque": succede perché il programma non ha una firma digitale a pagamento.
 
 AGGIORNARE
-Tasto destro sul notch, Esci, copia il nuovo LiquidNotch.exe al posto del vecchio e aprilo.
+Quando esce una versione nuova te lo dice il notch: apri Impostazioni, Informazioni, e premi Aggiorna.
+A mano: tasto destro sul notch, Esci, copia il nuovo LiquidNotch.exe al posto del vecchio e aprilo.
 Impostazioni e file del ripiano restano come prima.
 
 DA SAPERE
@@ -40,8 +42,8 @@ DA SAPERE
 - La temperatura della scheda video richiede una NVIDIA, quella del processore MSI Afterburner aperto.
 - Nei giochi si nasconde e scende solo per gli avvisi. Sopra lo schermo intero "esclusivo"
   non si può vedere: usa la modalità senza bordi.
-- Va su internet solo per il meteo (open-meteo.com) e, se li accendi, per i testi delle
-  canzoni (lrclib.net).
+- Va su internet solo per il meteo (open-meteo.com), per vedere se c'è una versione nuova
+  (github.com, si può spegnere) e, se li accendi, per i testi delle canzoni (lrclib.net).
 
 TOGLIERLO
 Spegni "Avvio con Windows" e gli agenti nel terminale collegati nelle impostazioni,

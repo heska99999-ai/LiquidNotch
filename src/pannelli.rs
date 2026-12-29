@@ -651,6 +651,8 @@ impl Renderer {
             },
             Tipo::Partita => tondo(self, "game-controller", scossa(0.45), 0.0, 1.0),
             Tipo::Quota => tondo(self, "robot", scossa(0.3), 0.0, 1.0),
+            Tipo::Aggiorna => tondo(self, "download-simple", 0.0, -8.0 * (1.0 - balzo(t - 0.12)), 1.0),
+            Tipo::Aggiornato => tondo(self, "check!", 0.0, 0.0, 1.0),
             Tipo::InCarica => tondo(self, "battery-charging", 0.0, 0.0, 1.0),
             Tipo::Staccata => tondo(self, "battery-medium", 0.0, 0.0, 1.0),
             Tipo::Scarica => tondo(self, "battery-low", scossa(0.3), 0.0, 1.0),
@@ -763,6 +765,9 @@ impl Renderer {
         }
         let hi = m.hover[HitId::Ingranaggio as usize];
         self.attorno(ingr, cy, 1.0 + 0.06 * hi, 0.52 * hi, || self.icona("gear-six", ingr, cy, 16.5, bianco(0.72 + 0.25 * hi)));
+        if d.novita.uscita.is_some() {
+            self.cerchio(ingr + 7.0, cy - 7.0, 3.6, col(ACCENTO, 1.0));
+        }
         let hb = m.hover[HitId::NotifBellToggle as usize];
         let ang = m.bell_swing_angle() ;
         self.attorno(camp, cy - 6.0, 1.0 + 0.06 * hb, ang, || {

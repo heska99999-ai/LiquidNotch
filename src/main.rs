@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod agenti;
+mod aggiorna;
 mod animation;
 mod appunti;
 mod attese;
@@ -87,8 +88,9 @@ const WM_FOTOGRAMMA: u32 = WM_APP + 2;
 const WM_SVEGLIA: u32 = WM_APP + 3;
 /// Sono cambiate le impostazioni
 const WM_APPLICA: u32 = WM_APP + 4;
-/// Da un secondo avvio del programma: mostra le impostazioni
+/// Mostra le impostazioni, anche da un secondo avvio del programma. Con 1 la pagina degli aggiornamenti
 const WM_FINESTRA: u32 = WM_APP + 5;
+const WM_ESCI: u32 = WM_APP + 6;
 const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
 
 const TIMER_TICK: usize = 2;
@@ -107,6 +109,8 @@ static IN_CODA: AtomicBool = AtomicBool::new(false);
 static CORSA: AtomicIsize = AtomicIsize::new(0);
 /// Consumare meno conta più della fluidità: scelto dall'utente, o portatile a batteria
 pub static RISPARMIA: AtomicBool = AtomicBool::new(false);
+/// C'è un gioco (o altro) a schermo intero davanti
+pub static IN_GIOCO: AtomicBool = AtomicBool::new(false);
 
 fn vista() -> HWND {
     HWND(VISTA.load(Ordering::Relaxed) as *mut _)
@@ -118,6 +122,16 @@ pub fn sveglia() {
     if h != 0 {
         unsafe {
             let _ = PostMessageW(HWND(h as *mut _), WM_SVEGLIA, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Chiude il programma. Da qualsiasi thread.
+pub fn esci() {
+    let h = COMANDI.load(Ordering::Relaxed);
+    if h != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(h as *mut _), WM_ESCI, WPARAM(0), LPARAM(0));
         }
     }
 }
@@ -237,10 +251,10 @@ unsafe fn apri_o_chiudi(hwnd: HWND) {
     }
 }
 
-fn apri_impostazioni(benvenuto: bool) {
+fn apri_impostazioni(pagina: usize) {
     let d = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| (ui.data.clone(), ui.cmd_tx.clone()))));
     if let Some((data, cmd)) = d {
-        finestra::apri(data, cmd, benvenuto);
+        finestra::apri(data, cmd, pagina);
     }
 }
 
@@ -805,6 +819,12 @@ impl UiState {
                 }
                 DeferredWindowOp::None
             }
+            TrayMenuEvent::Aggiorna => {
+                unsafe {
+                    let _ = PostMessageW(self.hwnd, WM_FINESTRA, WPARAM(1), LPARAM(0));
+                }
+                DeferredWindowOp::None
+            }
             TrayMenuEvent::Restart => DeferredWindowOp::RestartAndDestroy,
             TrayMenuEvent::Exit => DeferredWindowOp::Destroy,
         }
@@ -905,13 +925,13 @@ unsafe fn show_tray_menu_and_handle(hwnd: HWND) {
     let snapshot = UI.with(|cell| {
         cell.try_borrow().ok().and_then(|guard| {
             guard.as_ref().map(|ui| {
-                let cfg = ui.data.lock().map(|g| g.config.clone()).unwrap_or_default();
-                (ui.user_hidden, cfg)
+                let (cfg, nuova) = ui.data.lock().map(|g| (g.config.clone(), g.novita.uscita.as_ref().map(|u| u.versione.clone()))).unwrap_or_default();
+                (ui.user_hidden, cfg, nuova)
             })
         })
     });
-    if let Some((user_hidden, cfg)) = snapshot {
-        if let Some(ev) = monitors::tray_context_menu(hwnd, user_hidden, &cfg) {
+    if let Some((user_hidden, cfg, nuova)) = snapshot {
+        if let Some(ev) = monitors::tray_context_menu(hwnd, user_hidden, &cfg, nuova.as_deref()) {
             let op = UI.with(|cell| {
                 cell.try_borrow_mut()
                     .ok()
@@ -1158,7 +1178,11 @@ unsafe fn wnd_proc_inner(
                             ui.motion.trigger_press(HitId::Avviso, mx, my);
                             ui.motion.dismiss_hud();
                             if let Some(e) = ui.motion.evento.clone() {
-                                if e.apri.is_empty() {
+                                if e.tipo == eventi::Tipo::Aggiorna {
+                                    let _ = PostMessageW(hwnd, WM_FINESTRA, WPARAM(1), LPARAM(0));
+                                } else if e.tipo == eventi::Tipo::Aggiornato {
+                                    monitors::shell_open(&aggiorna::pagina(env!("CARGO_PKG_VERSION")));
+                                } else if e.apri.is_empty() {
                                     ui.expanded_hover = true;
                                     ui.notif_panel_open = false;
                                     ui.tab = match e.tipo {
@@ -1734,7 +1758,11 @@ unsafe fn wnd_proc_inner(
             LRESULT(0)
         }
         WM_FINESTRA => {
-            apri_impostazioni(false);
+            apri_impostazioni(if wparam.0 == 1 { finestra::INFORMAZIONI } else { finestra::GENERALE });
+            LRESULT(0)
+        }
+        WM_ESCI => {
+            let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -1801,6 +1829,7 @@ unsafe fn wnd_proc_inner(
                                 let fs = hide_fs_cfg && is_foreground_fullscreen(hwnd);
                                 if fs != ui.in_gioco {
                                     ui.in_gioco = fs;
+                                    IN_GIOCO.store(fs, Ordering::Relaxed);
                                     ui.fullscreen_hidden = fs;
                                     ui.motion.cambia_gioco(fs);
                                     if fs {
@@ -2139,7 +2168,7 @@ fn main() {
         applica(hwnd);
         if nuovo {
             let _ = UI.with(|c| c.borrow().as_ref().map(|ui| ui.cmd_tx.send(BackendCommand::SalvaConfig)));
-            apri_impostazioni(true);
+            apri_impostazioni(finestra::BENVENUTO);
         }
 
         let per_ripiano = UI.with(|c| c.borrow().as_ref().map(|ui| ui.data.clone()));

@@ -109,6 +109,7 @@ pub fn esegui(sfondo_path: &str, out: &str) {
     crate::lingua::imposta(if std::env::var_os("ITALIANO").is_some() { crate::lingua::Lingua::Italiano } else { crate::lingua::Lingua::English });
     let mut d = dati(&sfondo, w, h);
     if std::env::var_os("FINESTRA").is_some() {
+        d.novita = crate::aggiorna::finta("1.3.0", crate::aggiorna::Stato::Fermo);
         d.config.t3 = true;
         d.config.in_vista = vec![crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Agente];
         let l = |minuti, usato| crate::agenti::Limite { minuti, usato, azzera: Some(crate::t3::adesso() + 9000) };
@@ -117,6 +118,17 @@ pub fn esegui(sfondo_path: &str, out: &str) {
         for sez in 0..9 {
             let (px, w, h) = crate::finestra::foto(d.clone(), sez, scala);
             std::fs::write(format!("{out}/finestra_{sez}.png"), encode_premul_bgra_to_png(&px, w, h)).unwrap();
+        }
+        use crate::aggiorna::{finta, Guaio, Novita, Stato};
+        let nuova = |s| finta("1.3.0", s);
+        let sola = |stato| Novita { stato, uscita: None };
+        for (i, n) in [
+            sola(Stato::Fermo), sola(Stato::Cerco), sola(Stato::Attuale), sola(Stato::Fallito(Guaio::Rete)), nuova(Stato::Scarico(43)),
+            nuova(Stato::Fallito(Guaio::Rete)), nuova(Stato::Fallito(Guaio::Zip)), nuova(Stato::Fallito(Guaio::Cartella)), nuova(Stato::Fallito(Guaio::Avvio)),
+        ].into_iter().enumerate() {
+            d.lock().unwrap().novita = n;
+            let (px, w, h) = crate::finestra::foto(d.clone(), crate::finestra::INFORMAZIONI, scala);
+            std::fs::write(format!("{out}/versione_{i}.png"), encode_premul_bgra_to_png(&px, w, h)).unwrap();
         }
         return;
     }

@@ -89,6 +89,10 @@ pub struct AppConfig {
     /// Avvisa quando Antigravity aspetta nel terminale
     pub antigravity: bool,
     pub animazioni: bool,
+    /// Cerca una versione nuova una volta al giorno
+    pub aggiornamenti: bool,
+    /// L'ultima versione già annunciata
+    pub annunciata: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -243,6 +247,8 @@ impl Default for AppConfig {
             vetro_vivo: true,
             antigravity: true,
             animazioni: true,
+            aggiornamenti: true,
+            annunciata: String::new(),
         }
     }
 }
@@ -512,6 +518,7 @@ pub struct AppData {
     pub usati: Vec<crate::agenti::Uso>,
     pub agenti: Vec<crate::agenti::Agente>,
     pub parole: Option<Arc<crate::parole::Parole>>,
+    pub novita: crate::aggiorna::Novita,
     pub batteria: Option<crate::batteria::Batteria>,
     pub appunti: Vec<crate::appunti::Ritaglio>,
     pub processi: Vec<crate::processi::Processo>,
@@ -561,6 +568,7 @@ impl Default for AppData {
             usati: Vec::new(),
             agenti: Vec::new(),
             parole: None,
+            novita: Default::default(),
             batteria: None,
             appunti: Vec::new(),
             processi: Vec::new(),
@@ -626,6 +634,7 @@ pub enum TrayMenuEvent {
     ToggleVisible,
     TogglePin,
     Impostazioni,
+    Aggiorna,
     Restart,
     Exit,
 }

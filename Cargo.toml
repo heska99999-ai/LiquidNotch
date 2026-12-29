@@ -1,6 +1,6 @@
 [package]
 name = "liquid-notch"
-version = "1.1.1"
+version = "1.2.0"
 edition = "2021"
 description = "A liquid glass notch for Windows 11"
 license = "MIT"
@@ -9,6 +9,9 @@ license = "MIT"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 windows-core = "0.58"
+# Le porta già ureq: servono agli aggiornamenti
+flate2 = "1"
+ring = "0.17"
 ureq = { version = "2", features = ["json"] }
 windows = { version = "0.58", features = [
     "implement",

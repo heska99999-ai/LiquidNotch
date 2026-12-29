@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 
-use crate::lingua::tr;
+use crate::lingua::{tf, tr};
 use crate::state::{AppConfig, TrayMenuEvent};
 
 const MUTEX_NAME: windows::core::PCWSTR = w!("Local\\LiquidNotch_SingleInstance_Mutex_v2");
@@ -32,6 +32,7 @@ const ID_VISIBILE: u32 = 1002;
 const ID_FISSA: u32 = 1003;
 const ID_RIAVVIA: u32 = 1004;
 const ID_ESCI: u32 = 1005;
+const ID_AGGIORNA: u32 = 1006;
 
 pub struct SingleInstanceGuard {
     handle: HANDLE,
@@ -49,7 +50,7 @@ impl Drop for SingleInstanceGuard {
 
 pub fn acquire_single_instance() -> Option<SingleInstanceGuard> {
     let is_restart = std::env::args().any(|a| a == "--restart");
-    let max_attempts = if is_restart { 30 } else { 1 };
+    let max_attempts = if is_restart { 100 } else { 1 };
 
     for attempt in 0..max_attempts {
         unsafe {
@@ -233,17 +234,22 @@ pub fn tray_context_menu(
     hwnd: HWND,
     user_hidden: bool,
     cfg: &AppConfig,
+    nuova: Option<&str>,
 ) -> Option<TrayMenuEvent> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
 
-        let voce = |id: u32, testo: &'static str, segno: bool| {
+        let voce = |id: u32, testo: &str, segno: bool| {
             let f = if segno { MF_STRING | MF_CHECKED } else { MF_STRING };
             let _ = AppendMenuW(menu, f, id as usize, &HSTRING::from(testo));
         };
         let riga = || {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         };
+        if let Some(v) = nuova {
+            voce(ID_AGGIORNA, &tf("Aggiorna alla {}...", &[&v]), false);
+            riga();
+        }
         voce(ID_IMPOSTAZIONI, tr("Impostazioni..."), false);
         riga();
         voce(ID_VISIBILE, if user_hidden { tr("Mostra LiquidNotch") } else { tr("Nascondi LiquidNotch") }, false);
@@ -270,6 +276,7 @@ pub fn tray_context_menu(
 
         match cmd.0 as u32 {
             ID_IMPOSTAZIONI => Some(TrayMenuEvent::Impostazioni),
+            ID_AGGIORNA => Some(TrayMenuEvent::Aggiorna),
             ID_VISIBILE => Some(TrayMenuEvent::ToggleVisible),
             ID_FISSA => Some(TrayMenuEvent::TogglePin),
             ID_RIAVVIA => Some(TrayMenuEvent::Restart),

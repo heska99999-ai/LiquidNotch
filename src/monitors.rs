@@ -602,6 +602,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
     crate::parole::avvia(data.clone());
     crate::gioco::avvia(data.clone());
     crate::processi::avvia(data.clone());
+    let aggiorna = data.clone();
     // 1. Hardware telemetry + clock + network monitor (every 1.5 seconds)
     {
         let data = data.clone();
@@ -961,6 +962,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
         });
     }
 
+    crate::aggiorna::avvia(aggiorna, cmd_tx.clone());
     cmd_tx
 }
 

@@ -23,6 +23,7 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDp
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::aggiorna::{self, Guaio, Novita};
 use crate::attese::{Stato, STRUMENTI};
 use crate::caratteri::{Caratteri, Lato, ICONA, SEGNO};
 use crate::lingua::{decimale, gradi, tf, tr, Lingua};
@@ -45,6 +46,8 @@ const T3: f32 = 0.54;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const OGNI_SECONDO: usize = 1;
+/// Era già aperta: va alla pagina scritta nel messaggio
+const WM_PAGINA: u32 = WM_APP + 1;
 
 static APERTA: AtomicBool = AtomicBool::new(false);
 static FINESTRA: AtomicIsize = AtomicIsize::new(0);
@@ -74,6 +77,10 @@ enum Fai {
     Cartella,
     Licenze,
     Ripristina,
+    Controlla,
+    Aggiorna,
+    /// La pagina di questa versione, o di quella nuova
+    Novita,
     Niente,
 }
 
@@ -108,8 +115,9 @@ fn g(titolo: &'static str, righe: Vec<Riga>) -> Gruppo {
 const SEZIONI: usize = 8;
 const PRIMO_PIANO: usize = 2;
 const PRESTAZIONI: usize = 6;
-const INFORMAZIONI: usize = 7;
-const BENVENUTO: usize = SEZIONI;
+pub const GENERALE: usize = 0;
+pub const INFORMAZIONI: usize = 7;
+pub const BENVENUTO: usize = SEZIONI;
 
 fn sezioni() -> [(&'static str, &'static str); SEZIONI] {
     [
@@ -146,6 +154,31 @@ struct Fatti {
     agenti: Vec<crate::agenti::Agente>,
     /// Percentuale di processore e MB
     consumo: Option<(f32, f32)>,
+    novita: Novita,
+}
+
+/// La riga che dice se c'è una versione nuova, con il suo pulsante.
+fn versione(n: &Novita) -> Vec<Riga> {
+    use aggiorna::Stato::*;
+    let nuova = n.uscita.as_ref().map(|u| &u.versione);
+    let riga = match (n.stato, nuova) {
+        (Cerco, _) => Riga::new("arrows-clockwise", tr("Controllo..."), tr("Guardo se è uscita una versione nuova"), Ctrl::Niente, Fai::Niente),
+        (Scarico(p), Some(v)) => Riga::new("download-simple", tf("Scarico la {}", &[v]), tr("Poi si riavvia da solo"), Ctrl::Passi(format!("{p}%")), Fai::Niente),
+        (Fallito(Guaio::Rete), None) => Riga::new("arrows-clockwise", tr("Non riesco a controllare"), tr("GitHub non risponde: riprova fra un po'"), Ctrl::Bottone(tr("Riprova")), Fai::Controlla),
+        (Fallito(Guaio::Rete), Some(v)) => Riga::new("download-simple", tf("La {} non si è scaricata", &[v]), tr("GitHub non risponde: riprova fra un po'"), Ctrl::Bottone(tr("Riprova")), Fai::Aggiorna),
+        (Fallito(Guaio::Zip), Some(v)) => Riga::new("download-simple", tf("La {} non si è scaricata", &[v]), tr("Il file è arrivato rovinato e l'ho buttato"), Ctrl::Bottone(tr("Riprova")), Fai::Aggiorna),
+        (Fallito(g), Some(v)) => Riga::new("download-simple", tf("La {} non si è installata", &[v]),
+            if g == Guaio::Cartella { tr("Non posso scrivere nella cartella del programma") } else { tr("Windows non la fa partire. È tornata quella di prima") },
+            Ctrl::Bottone(tr("Scarica a mano")), Fai::Novita),
+        (_, Some(v)) => Riga::new("download-simple", tf("È uscita la {}", &[v]), tr("Si scarica e si riavvia da solo. Impostazioni e file restano"), Ctrl::Bottone(tr("Aggiorna")), Fai::Aggiorna),
+        (Attuale, None) => Riga::new("check-circle", tr("LiquidNotch è aggiornato"), tr("Hai l'ultima versione"), Ctrl::Bottone(tr("Controlla")), Fai::Controlla),
+        _ => Riga::new("arrows-clockwise", tr("Versione nuova"), tr("Guarda se ne è uscita una"), Ctrl::Bottone(tr("Controlla")), Fai::Controlla),
+    };
+    let mut v = vec![riga];
+    if nuova.is_some() && !matches!(n.stato, Fallito(Guaio::Cartella | Guaio::Avvio)) {
+        v.push(Riga::new("sparkle", tr("Novità"), tr("Cosa cambia, sulla pagina di GitHub"), Ctrl::Bottone(tr("Apri")), Fai::Novita));
+    }
+    v
 }
 
 fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
@@ -351,8 +384,16 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             ]
         }
         INFORMAZIONI => vec![
+            g("", {
+                let mut v = versione(&f.novita);
+                v.push(Riga::new("bell", tr("Avvisami delle versioni nuove"), tr("Guarda su GitHub una volta al giorno. Installa solo se lo dici tu"), Interruttore(c.aggiornamenti), Config(|c, _| c.aggiornamenti = !c.aggiornamenti)));
+                v
+            }),
             g("", vec![
-                Riga::new("shield-check", tr("I tuoi dati restano qui"), if c.parole { tr("Online solo per meteo (open-meteo.com) e testi (lrclib.net). Nessun account.") } else { tr("Va online solo per il meteo (open-meteo.com). Nessun account, nessuna statistica.") }, Niente, Fai::Niente),
+                Riga::new("shield-check", tr("I tuoi dati restano qui"), {
+                    let siti: Vec<_> = [("open-meteo.com", true), ("lrclib.net", c.parole), ("github.com", c.aggiornamenti)].into_iter().filter(|s| s.1).map(|s| s.0).collect();
+                    tf("Va online solo su {}. Nessun account", &[&siti.join(", ")])
+                }, Niente, Fai::Niente),
             ]),
             g("", vec![
                 Riga::new("folder-open", tr("Cartella dei dati"), tr("Impostazioni e file del ripiano"), Bottone(tr("Apri")), Fai::Cartella),
@@ -439,7 +480,7 @@ fn con<T>(f: impl FnOnce(&mut Fin) -> T) -> Option<T> {
 }
 
 impl Fin {
-    fn new(data: SharedData, cmd: Sender<BackendCommand>, benvenuto: bool) -> windows::core::Result<Self> {
+    fn new(data: SharedData, cmd: Sender<BackendCommand>, sez: usize) -> windows::core::Result<Self> {
         let fabbrica: ID2D1Factory = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
         let mut f = Self {
             hwnd: HWND::default(),
@@ -451,7 +492,7 @@ impl Fin {
             rt: None,
             pen: None,
             dpi: 96.0,
-            sez: if benvenuto { BENVENUTO } else { 0 },
+            sez,
             entra: 1.0,
             zone: Vec::new(),
             posti: Vec::new(),
@@ -485,6 +526,7 @@ impl Fin {
             n.voci = voci::in_pillola(&self.car, &g);
             n.possibili = voci::TUTTE.into_iter().filter(|v| v.possibile(&g)).collect();
             n.agenti = g.agenti.clone();
+            n.novita = g.novita.clone();
         }
         n.t3 = crate::t3::programma().is_some();
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
@@ -705,7 +747,12 @@ impl Fin {
                 let grave = if matches!(riga.fai, Fai::Ripristina) { self.insegui(Moto::Sicuro, self.fatti.sicuro as u8 as f32) } else { 0.0 };
                 self.pieno(q, 10.0, k(bianco((0.10 + 0.08 * h) * (1.0 - grave))));
                 self.pieno(q, 10.0, k(col(ROSSO, 0.90 * grave)));
-                self.testo(nome, q, 12.5, 600, Lato::Centro, false, k(if grave > 0.5 { inchiostro(0.95) } else { bianco(T1) }));
+                // L'unico pulsante che si vuole far notare
+                let invita = matches!(riga.fai, Fai::Aggiorna);
+                if invita {
+                    self.pieno(q, 10.0, k(col(ACCENTO, 0.88 + 0.12 * h)));
+                }
+                self.testo(nome, q, 12.5, 600, Lato::Centro, false, k(if invita || grave > 0.5 { inchiostro(0.95) } else { bianco(T1) }));
                 self.anello(z, q, 10.0);
                 if ok {
                     self.zone.push((q, z));
@@ -800,6 +847,9 @@ impl Fin {
             let cy = q.top + 19.0;
             self.icona(icona, q.left + 25.0, cy, 18.0, if qui { col(ACCENTO, 1.0) } else { bianco(T2 + 0.3 * su) });
             self.testo(nome, r(q.left + 46.0, q.top, LATO - 80.0, 38.0), 13.5, if qui { 600 } else { 500 }, Lato::Sx, false, bianco(if qui { T1 } else { T2 + 0.25 * su }));
+            if i == INFORMAZIONI && self.fatti.novita.uscita.is_some() {
+                self.pieno(r(q.right - 22.0, cy - 4.0, 8.0, 8.0), 4.0, col(ACCENTO, 1.0));
+            }
             self.anello(z, q, 11.0);
             self.zone.push((q, z));
         }
@@ -1016,6 +1066,8 @@ impl Fin {
                         crate::cambia_config(&self.data, &self.cmd, |c| *c = AppConfig { autostart: c.autostart, ..Default::default() });
                     }
                     Fai::Ripristina => self.sicuro = Some(Instant::now()),
+                    Fai::Controlla => aggiorna::controlla_adesso(self.data.clone()),
+                    Fai::Aggiorna => aggiorna::installa(self.data.clone()),
                     altro => return Some(altro),
                 }
                 // Subito qui, senza aspettare l'altra finestra
@@ -1144,12 +1196,15 @@ impl Fin {
 // ── Windows ──────────────────────────────────────────────────────────────────
 
 /// Mostra le impostazioni, o porta davanti la finestra se c'è già.
-pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, benvenuto: bool) {
+pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, pagina: usize) {
     let h = HWND(FINESTRA.load(Ordering::Relaxed) as *mut _);
     if !h.0.is_null() {
         unsafe {
             if IsIconic(h).as_bool() {
                 let _ = ShowWindow(h, SW_RESTORE);
+            }
+            if pagina == INFORMAZIONI {
+                let _ = PostMessageW(h, WM_PAGINA, WPARAM(pagina), LPARAM(0));
             }
             let _ = SetForegroundWindow(h);
         }
@@ -1162,7 +1217,7 @@ pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, benvenuto: bool) {
         // Se si rompe qualcosa la finestra si potrà comunque riaprire
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            if let Ok(f) = Fin::new(data, cmd, benvenuto) {
+            if let Ok(f) = Fin::new(data, cmd, pagina) {
                 let _ = esegui(f);
             }
         }));
@@ -1235,6 +1290,10 @@ unsafe fn esterno(hwnd: HWND, f: Option<Fai>) {
                 crate::monitors::shell_open(&p.to_string_lossy());
             }
         }
+        Some(Fai::Novita) => {
+            let v = con(|f| f.fatti.novita.uscita.as_ref().map(|u| u.versione.clone())).flatten();
+            crate::monitors::shell_open(&aggiorna::pagina(v.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"))));
+        }
         // "Inizia"
         Some(Fai::Niente) => {
             let _ = DestroyWindow(hwnd);
@@ -1299,6 +1358,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 if cambiato {
                     f.ridisegna();
                 }
+            });
+            LRESULT(0)
+        }
+        WM_PAGINA => {
+            con(|f| {
+                f.vai(wp.0.min(INFORMAZIONI));
+                f.ultimo = Instant::now();
+                f.ridisegna();
             });
             LRESULT(0)
         }
@@ -1387,7 +1454,7 @@ pub fn foto(data: SharedData, sez: usize, scala: f32) -> (Vec<u8>, u32, u32) {
     let (cmd, _r) = std::sync::mpsc::channel();
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let mut f = Fin::new(data, cmd, false).unwrap();
+        let mut f = Fin::new(data, cmd, GENERALE).unwrap();
         (f.sez, f.dpi) = (sez, 96.0 * scala);
         f.fatti.citta = Some("Milano".into());
         f.fatti.terminale = (0..4).map(|i| (i, if i < 2 { Stato::Acceso } else { Stato::Spento })).collect();
@@ -1418,7 +1485,7 @@ mod tests {
 
     fn fin() -> Fin {
         let (tx, _rx) = std::sync::mpsc::channel();
-        Fin::new(Default::default(), tx, false).unwrap()
+        Fin::new(Default::default(), tx, GENERALE).unwrap()
     }
 
     /// Ogni interruttore cambia davvero la propria voce, e due clic la riportano com'era.

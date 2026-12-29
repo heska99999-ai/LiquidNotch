@@ -39,6 +39,8 @@ Real glass, too: it bends and blurs what is actually behind it, live.
 
 Windows may say *"Windows protected your PC"*, because the program isn't code-signed. Choose **More info**, then **Run anyway**, or [build it yourself](#build-it-yourself).
 
+**Updates.** When a new version is out the notch tells you. One click on *Update* in *Settings → About* downloads it from the Releases page here, checks it against the SHA-256 GitHub publishes, swaps the file and restarts. Nothing is installed until you click. If the new version can't start, the previous one comes back. (From 1.1.1 or older, update by hand one last time.)
+
 It's a single file: no installer, no runtime, no admin rights. To remove it, turn off *Start with Windows* in the settings, quit it and delete it, along with `%LOCALAPPDATA%\LiquidNotch`.
 
 **You need** 64-bit Windows 11, the only version it has been tested on.
@@ -86,8 +88,8 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 
 ## Privacy
 
-- No account, no telemetry, no update checks.
-- It goes online for two things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city, and lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on. Lyrics send the title and artist of the song.
+- No account, no telemetry.
+- It goes online for three things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city; lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on and send the title and artist of the song; and new versions, a look at this page on GitHub once a day, which you can turn off in *About*.
 - Clipboard history stays in memory and is gone when you quit.
 - AI usage is read from the files T3 Code already keeps on your PC. LiquidNotch never touches your accounts or tokens.
 - A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, and where its session log is. The note is deleted once you answer. Of the log, only the size is read.
