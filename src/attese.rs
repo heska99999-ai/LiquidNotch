@@ -560,7 +560,12 @@ const RIPRESO: Duration = Duration::from_secs(4);
 struct Ricordo {
     base: Option<u64>,
     figli: HashMap<u32, Instant>,
+    /// L'ultima volta che T3 Code ha detto che aspettava
+    in_t3: Option<Instant>,
 }
+
+/// T3 Code può dirlo qualche giro dopo: quando chiede e quando il notch si è appena riavviato.
+const TREGUA: Duration = Duration::from_millis(if cfg!(test) { 60 } else { 5000 });
 
 impl Ricordo {
     /// Il diario è cresciuto da quando ha finito di scrivere la domanda?
@@ -654,7 +659,7 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
         return;
     }
     let (proc, ora) = (Processi::adesso(), adesso_ms());
-    let (mut lavori, mut richieste) = (Vec::new(), Vec::new());
+    let (mut lavori, mut richieste, mut nuove, mut di_t3) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (p, b) in &biglietti {
         let f = filo(p, b);
         let vivo = b.ascolta.is_some_and(|(p, n)| nascita(p) == Some(n));
@@ -671,8 +676,13 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
         };
         if let Some(t) = &b.thread {
             // Che aspetta lo dice T3 Code: il biglietto serve solo per rispondere
-            if vivo && (in_t3.iter().any(|x| **x == **t) || ora.saturating_sub(b.inizio) < 5000) {
+            let visto = ricordi.entry(f.clone()).or_default().in_t3.get_or_insert_with(Instant::now);
+            if in_t3.iter().any(|x| **x == **t) {
+                *visto = Instant::now();
+            }
+            if vivo && visto.elapsed() < TREGUA {
                 chiede(t);
+                di_t3.push(f);
             } else {
                 let _ = std::fs::remove_file(p);
             }
@@ -689,12 +699,12 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
         let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), chi: nome(&b.agente).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
         // Chi ha quel terminale davanti lo vede già da sé
         if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !davanti(&proc, b.pid) {
-            annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f.clone());
+            nuove.push(l.clone());
         }
         chiede(&f);
         lavori.push(l);
     }
-    ricordi.retain(|f, _| lavori.iter().any(|l| *l.thread == **f));
+    ricordi.retain(|f, _| di_t3.contains(f) || lavori.iter().any(|l| *l.thread == **f));
     crate::t3::pubblica(data, lavori, |t| e_di_qui(t) && !t.starts_with(ANTIGRAVITY));
     let cambiate = data.lock().is_ok_and(|mut g| {
         // Nel frattempo può essere stato premuto un pulsante
@@ -705,6 +715,10 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
     });
     if cambiate {
         crate::sveglia();
+    }
+    // Per ultimo: un avviso di chi non risulta ancora in attesa si butta via
+    for l in nuove {
+        annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), l.thread.to_string());
     }
 }
 
@@ -799,12 +813,13 @@ impl Antigravity {
         }
         let visti = self.aperti.iter().filter(|(p, n)| nascita(*p) == Some(*n))
             .filter_map(|&(p, n)| Some((p, n, dal_titolo(&schede::titolo_console(p)?)?))).collect();
-        for l in self.passa(visti, adesso_ms()) {
+        let nuove = self.passa(visti, adesso_ms());
+        crate::t3::pubblica(data, self.attese.iter().map(|a| a.2.clone()).collect(), |t| t.starts_with(ANTIGRAVITY));
+        for l in nuove {
             if !davanti(&Processi::adesso(), pid_di(&l.thread).unwrap_or(0)) {
                 annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), l.thread.to_string());
             }
         }
-        crate::t3::pubblica(data, self.attese.iter().map(|a| a.2.clone()).collect(), |t| t.starts_with(ANTIGRAVITY));
     }
 
     /// Da chi aspetta adesso alle attese: restituisce quelle appena cominciate.
@@ -1280,6 +1295,9 @@ mod tests {
         assert_eq!((passa(), appena_risposto("t")), ((0, vec![]), true));
         // Risposto dentro T3 Code: il biglietto non serve più
         std::fs::remove_file(d.join("claude-2.risposta")).unwrap();
+        passa();
+        assert!(d.join("claude-2.json").exists(), "T3 Code può non averlo ancora detto");
+        std::thread::sleep(TREGUA);
         assert_eq!(passa().1.len(), 0);
         assert!(!d.join("claude-2.json").exists());
         let _ = std::fs::remove_dir_all(&d);

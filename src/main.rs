@@ -377,6 +377,8 @@ struct UiState {
     last_present: Instant,
     cursor_inside: bool,
     hover_dwell_since: Option<Instant>,
+    /// Dopo un clic sulla bolla il mouse si trova sulla pillola, ma non è lì per aprire il pannello: finché non se ne va, resta chiuso
+    dalla_bolla: bool,
     leave_grace_since: Option<Instant>,
     expanded_hover: bool,
     user_hidden: bool,
@@ -537,11 +539,13 @@ impl UiState {
         let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
         let nuove: Vec<u64> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.id).collect();
         let aspettano: Vec<_> = t3::in_attesa(&d).collect();
+        self.dalla_bolla = true;
         match self.motion.satellite {
             // Chi aspetta viene prima di chi lavora. Se sono in tanti le righe tornano fuori, così si sceglie
-            Satellite::T3 if aspettano.len() > 1 => return self.motion.mostra_attese(&d),
-            // Se si può rispondere da qui si apre la richiesta, altrimenti la chat
-            Satellite::T3 if aspettano.len() == 1 && t3::chiede(&d, aspettano[0]).is_some_and(|r| r.ascolta.is_some()) => return self.motion.mostra_attese(&d),
+            // Se è uno solo e gli si può rispondere da qui si apre la richiesta, altrimenti la chat
+            Satellite::T3 if aspettano.len() > 1 || aspettano.first().is_some_and(|l| t3::chiede(&d, l).is_some_and(|r| r.ascolta.is_some())) => {
+                return self.motion.mostra_attese(&d);
+            }
             Satellite::T3 if aspettano.len() == 1 => return self.vai_da(&aspettano[0].thread),
             Satellite::T3 if d.t3.len() == 1 => return self.vai_da(&d.t3[0].thread),
             Satellite::Notifiche if nuove.len() > 1 => {
@@ -561,6 +565,7 @@ impl UiState {
             }
             _ => self.apri_notifiche(),
         }
+        self.dalla_bolla = false;
         self.expanded_hover = true;
     }
 
@@ -655,6 +660,13 @@ impl UiState {
 
     fn tick_and_present(&mut self) {
         let now = Instant::now();
+        if self.dalla_bolla {
+            // Sceso sulle righe: da qui in poi vale come sempre. Appena premuto non sono ancora sotto alla pillola
+            if self.motion.piano > 0.0 && self.motion.avviso_cliccabile() {
+                self.dalla_bolla = false;
+            }
+            self.hover_dwell_since = None;
+        }
         if let Some(dwell) = self.hover_dwell_since {
             // While a live Notification Popup Banner is showing, let user hover/read it without auto-forcing full dashboard!
             if self.motion.avviso_cliccabile() {
@@ -1135,6 +1147,7 @@ unsafe fn wnd_proc_inner(
                 if let Ok(mut guard) = cell.try_borrow_mut() {
                     if let Some(ui) = guard.as_mut() {
                         ui.cursor_inside = false;
+                        ui.dalla_bolla = false;
                         ui.hover_dwell_since = None;
                         if ui.drag_mode == DragMode::None {
                             ui.motion.set_cursor(0.0, 0.0, false);
@@ -2166,6 +2179,7 @@ fn main() {
                 last_present: Instant::now(),
                 cursor_inside: false,
                 hover_dwell_since: None,
+                dalla_bolla: false,
                 leave_grace_since: None,
                 expanded_hover: false,
                 user_hidden: false,

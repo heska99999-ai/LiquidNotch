@@ -357,18 +357,7 @@ pub fn avvia(data: SharedData) {
             for r in &mut righe {
                 r.lavoro.chi = crate::agenti::nome_di(&agenti, &r.uso).into();
             }
-            if let Some(p) = &prima {
-                for n in confronta(p, &righe) {
-                    let apri = |l: &Lavoro| collegamento(&l.thread).unwrap_or_default();
-                    match n {
-                        // Una risposta lampo mentre si guarda T3 non ha bisogno di avvisi
-                        Novita::Finito(_, s) if s < 20 && davanti() => {}
-                        Novita::Finito(l, s) => annuncia(&data, Tipo::T3Finito, &*l.titolo, tf("Ha finito · {}", &[&durata(s)]), apri(&l)),
-                        Novita::Errore(l) => annuncia(&data, Tipo::T3Errore, &*l.titolo, tr("Si è fermato per un errore"), apri(&l)),
-                        Novita::Aspetta(l) => annuncia(&data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), &*l.thread),
-                    }
-                }
-            }
+            let novita = prima.as_ref().map(|p| confronta(p, &righe)).unwrap_or_default();
             let nuove = if righe.iter().any(|r| r.lavoro.aspetta) { chieste(&sql, &dir) } else { Vec::new() };
             if let Ok(mut g) = data.lock() {
                 g.chieste_t3 = nuove;
@@ -390,6 +379,17 @@ pub fn avvia(data: SharedData) {
                 }
             }
             pubblica(&data, lavori, di_t3);
+            // Prima chi aspetta, poi l'avviso: al contrario sembrerebbe di uno che ha già avuto risposta
+            for n in novita {
+                let apri = |l: &Lavoro| collegamento(&l.thread).unwrap_or_default();
+                match n {
+                    // Una risposta lampo mentre si guarda T3 non ha bisogno di avvisi
+                    Novita::Finito(_, s) if s < 20 && davanti() => {}
+                    Novita::Finito(l, s) => annuncia(&data, Tipo::T3Finito, &*l.titolo, tf("Ha finito · {}", &[&durata(s)]), apri(&l)),
+                    Novita::Errore(l) => annuncia(&data, Tipo::T3Errore, &*l.titolo, tr("Si è fermato per un errore"), apri(&l)),
+                    Novita::Aspetta(l) => annuncia(&data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), &*l.thread),
+                }
+            }
         }
     });
 }

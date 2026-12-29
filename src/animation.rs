@@ -23,6 +23,10 @@ fn righe_attesa(n: usize, posto: usize) -> usize {
     if n > posto { posto.saturating_sub(1).max(1) } else { n }
 }
 
+/// Come si chiama T3 Code nelle notifiche di Windows, e quanto si aspetta l'avviso del notch prima di mostrare la sua.
+const T3: &str = "com.t3tools.t3code";
+const ATTESA_T3: f32 = 1.6;
+
 /// Per quanti secondi respira la luce di chi aspetta.
 const RESPIRO: f32 = 30.0;
 
@@ -523,6 +527,8 @@ pub struct MotionState {
     /// Spie di microfono e webcam in uso
     pub spie: [Spring; 2],
     pub popup_notif: Option<NotificationItem>,
+    /// La notifica di T3 Code tenuta da parte, e per quanto ancora: di solito arriva prima dell'avviso del notch
+    di_t3: Option<(NotificationItem, f32)>,
     pub notif_wave_t: f32, // 0.0 -> 1.0 expanding arrival prism shockwave
     pub bell_ring_t: f32,  // 0.0 -> 1.0 bell pendulum oscillation
     pub drop_neck_t: f32,  // 0.0 -> 1.0 Versailles GlassDrop metaball bezel neck release
@@ -620,6 +626,7 @@ impl MotionState {
             raffica: 1,
             spie: [Spring::molla(0.0, 0.34, 0.6).fine(); 2],
             popup_notif: None,
+            di_t3: None,
             notif_wave_t: 1.0,
             bell_ring_t: 1.0,
             drop_neck_t: 1.0,
@@ -773,6 +780,24 @@ impl MotionState {
         self.gioco && self.hud_remaining <= 0.0 && self.su.target > 0.5 && self.su.pos > 0.98
     }
 
+    fn mostra_banner(&mut self, n: NotificationItem, expanded: bool, fattore: f32) {
+        let di_fila = self.hud_kind == TransientHudKind::Notification
+            && self.hud_remaining > 0.0
+            && self.popup_notif.as_ref().is_some_and(|p| p.app_id == n.app_id);
+        self.raffica = if di_fila { self.raffica + 1 } else { 1 };
+        self.popup_notif = Some(n);
+        self.notif_wave_t = 0.0;
+        self.bell_ring_t = 0.0;
+        self.drop_neck_t = 0.0;
+        self.w.impulse(160.0);
+        self.h.impulse(120.0);
+        self.top_y.impulse(110.0);
+        self.onda_da(CANVAS_W * 0.5, 0.0, 0.9);
+        if !expanded {
+            self.trigger_hud(TransientHudKind::Notification, 5.0 * fattore);
+        }
+    }
+
     fn mostra_evento(&mut self, e: Evento, fattore: f32) {
         // La goccia cade dal bordo solo per le cose che si collegano o arrivano
         if matches!(e.tipo, Tipo::Audio | Tipo::Controller | Tipo::Disco | Tipo::Scaricato | Tipo::Sblocco | Tipo::T3Finito | Tipo::T3Aspetta | Tipo::Partita | Tipo::Allarme) {
@@ -924,20 +949,11 @@ impl MotionState {
             if data.notifications.latest_seq != self.last_notif_seq {
                 self.last_notif_seq = data.notifications.latest_seq;
                 if let Some(newest) = data.notifications.items.first().filter(|n| !data.silenzio && data.config.banner && !(data.config.avvisi && data.config.avvisa.schermate && n.app_id.contains("ScreenSketch"))) {
-                    let di_fila = self.hud_kind == TransientHudKind::Notification
-                        && self.hud_remaining > 0.0
-                        && self.popup_notif.as_ref().is_some_and(|p| p.app_id == newest.app_id);
-                    self.raffica = if di_fila { self.raffica + 1 } else { 1 };
-                    self.popup_notif = Some(newest.clone());
-                    self.notif_wave_t = 0.0;
-                    self.bell_ring_t = 0.0;
-                    self.drop_neck_t = 0.0;
-                    self.w.impulse(160.0);
-                    self.h.impulse(120.0);
-                    self.top_y.impulse(110.0);
-                    self.onda_da(CANVAS_W * 0.5, 0.0, 0.9);
-                    if !expanded {
-                        self.trigger_hud(TransientHudKind::Notification, 5.0 * data.config.durata.fattore());
+                    // T3 Code avvisa anche per conto suo delle stesse cose: se il notch ha già il suo avviso, con i pulsanti, basta quello
+                    if data.config.t3 && newest.app_id == T3 {
+                        self.di_t3 = Some((newest.clone(), ATTESA_T3));
+                    } else {
+                        self.mostra_banner(newest.clone(), expanded, data.config.durata.fattore());
                     }
                 }
             }
@@ -968,6 +984,15 @@ impl MotionState {
                 self.trigger_hud(TransientHudKind::TimerDone, 3.5);
             }
             self.accogli_eventi(expanded, data);
+            if let Some((n, resta)) = self.di_t3.take() {
+                let suo = |e: &Evento| e.tipo.gruppo() == Tipo::T3Aspetta.gruppo();
+                let gia_detto = self.coda.iter().any(suo) || (self.hud_remaining > 0.0 && self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(suo));
+                if !gia_detto && resta > 0.0 {
+                    self.di_t3 = Some((n, resta));
+                } else if !gia_detto {
+                    self.mostra_banner(n, expanded, data.config.durata.fattore());
+                }
+            }
         }
         self.sincronizza_attese(data);
 
@@ -1222,6 +1247,9 @@ impl MotionState {
         data: &AppData,
     ) {
         let dt = dt.clamp(0.0005, 0.050);
+        if let Some((_, resta)) = &mut self.di_t3 {
+            *resta -= dt;
+        }
         self.phase = (self.phase + dt * 2.6) % (std::f32::consts::TAU * 64.0);
 
         if self.hud_remaining > 0.0 {
@@ -1452,6 +1480,7 @@ impl MotionState {
             || data.audio.peak > 0.025
             || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03)
             || self.hud_remaining > 0.0
+            || self.di_t3.is_some()
             || self.backdrop_fade < 0.999
             || self.notif_wave_t < 0.999
             || self.bell_ring_t < 0.999
@@ -1718,6 +1747,60 @@ mod tests {
         m.mostra_attese(&d);
         passo(&mut m, &d, 0.5);
         assert_eq!((m.attese.len(), m.h.target), (5, h + 4.0 * RIGA_ATTESA));
+    }
+
+    #[test]
+    fn la_notifica_di_t3_non_copre_l_avviso() {
+        let lavoro = |t: &str, aspetta| crate::t3::Lavoro { thread: t.into(), titolo: "x".into(), chi: "Claude".into(), inizio: 0, aspetta };
+        let passo = |m: &mut MotionState, d: &AppData, s: f32| {
+            for _ in 0..(s * 120.0) as usize {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let evento = |d: &mut AppData, tipo, apri: &str| {
+            d.eventi_seq += 1;
+            d.eventi = vec![Evento { id: d.eventi_seq, tipo, titolo: "x".into(), sotto: String::new(), apri: apri.into(), quando: Instant::now(), mini: None }];
+        };
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        let arriva = |d: &mut AppData, app: &str| {
+            d.notifications.latest_seq += 1;
+            d.notifications.items.insert(0, NotificationItem {
+                id: d.notifications.latest_seq, app_id: app.into(), app_name: app.into(), app_accent_rgb: [0; 3], title: "t".into(), body: "b".into(),
+                time_hhmm: String::new(), arrival_unix: 0, read: false, attiva: String::new(), protocollo: false,
+            });
+        };
+        passo(&mut m, &d, 1.0);
+        // La sua arriva per prima, poi il notch: si vede subito la riga con i pulsanti
+        arriva(&mut d, T3);
+        passo(&mut m, &d, 0.8);
+        assert!(m.hud_remaining <= 0.0 && m.is_animating(&d));
+        d.t3.push(lavoro("a", true));
+        evento(&mut d, Tipo::T3Aspetta, "a");
+        passo(&mut m, &d, 0.2);
+        assert!(m.hud_kind == TransientHudKind::Evento && m.di_t3.is_none());
+        // Arriva dopo: la riga resta dov'è
+        arriva(&mut d, T3);
+        passo(&mut m, &d, 2.0);
+        assert!(m.hud_kind == TransientHudKind::Evento && m.popup_notif.is_none());
+        // Quelle delle altre app passano come sempre
+        arriva(&mut d, "WhatsApp");
+        passo(&mut m, &d, 0.2);
+        assert!(m.hud_kind == TransientHudKind::Notification);
+        // Una notizia che il notch non dà: si mostra la sua
+        d.t3.clear();
+        passo(&mut m, &d, 15.0);
+        arriva(&mut d, T3);
+        passo(&mut m, &d, 1.0);
+        assert!(m.hud_remaining <= 0.0);
+        passo(&mut m, &d, 1.0);
+        assert!(m.hud_kind == TransientHudKind::Notification && m.popup_notif.as_ref().is_some_and(|n| n.app_id == T3));
+        // Avvisi di T3 Code spenti: niente attesa
+        d.config.t3 = false;
+        passo(&mut m, &d, 15.0);
+        arriva(&mut d, T3);
+        passo(&mut m, &d, 0.1);
+        assert!(m.hud_kind == TransientHudKind::Notification && m.hud_remaining > 0.0);
     }
 
     #[test]
