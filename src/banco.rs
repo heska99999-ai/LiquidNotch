@@ -592,7 +592,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
         ("t3_terminale", false, ActiveTab::ControlCenter, None), ("t3_terminale_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
-        ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None),
+        ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None),
     ];
     for (nome, aperto, tab, hover) in passi {
@@ -605,7 +605,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         match nome {
             "ev_finito" => ev(T3Finito, "Refactor the settings page", "Finished · 12 min"),
             "ev_errore" => ev(T3Errore, "Landing page", "Stopped with an error"),
-            "ev_aspetta" => ev(T3Aspetta, "Landing page", "Waiting for your reply"),
+            "ev_aspetta" | "ev_aspetta_voci" | "ev_aspetta_musica" | "ev_aspetta_notch" => ev(T3Aspetta, "Landing page", "Waiting for your reply"),
             "ev_partita" => ev(Partita, "ELDEN RING", "1 h 24 min · GPU max 71° · CPU max 82°"),
             "ev_schermata" => {
                 ev(Schermata, "Screenshot taken", "On the clipboard · click to save");
@@ -680,6 +680,12 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "t3_una" => {
                 d.t3.push(lavoro("Refactor the settings page", 754, false));
             }
+            "ev_aspetta" => d.t3 = vec![lavoro("Landing page", 42, true)],
+            "ev_aspetta_voci" => d.config.in_vista = [crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Meteo, crate::voci::Voce::Rete].to_vec(),
+            "ev_aspetta_musica" => d.media.playing = true,
+            "ev_aspetta_via" => d.media.playing = false,
+            "ev_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
+            "ev_partita" => d.config.style = crate::state::NotchStyle::FloatingPill,
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
             "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],
@@ -699,7 +705,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
             // Anche a metà strada: apertura, espansione e scarto
-            if matches!(nome, "gruppi" | "gruppo_aperto" | "scarta") && [8, 16, 26, 40].contains(&f) {
+            if matches!(nome, "gruppi" | "gruppo_aperto" | "scarta" | "ev_aspetta_voci" | "ev_aspetta_via") && [8, 16, 26, 40].contains(&f) {
                 scatta_in(&r, sfondo, &format!("{out}/{nome}_{f:02}.png"));
             }
         }

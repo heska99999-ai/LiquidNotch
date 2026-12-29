@@ -447,7 +447,7 @@ impl Renderer {
             }
             se.testo(&testo, r(dx - 62.0, alto, 46.0, h), 12.5, S, Dx, bianco(T1));
         };
-        match m.hud_kind {
+        match m.hud_visto {
             TransientHudKind::Notification => {
                 let Some(n) = m.popup_notif.clone() else { return };
                 self.zona(ok, r(sx, alto, dx - sx, h), HitId::NotifPopupOpen);
@@ -503,6 +503,28 @@ impl Renderer {
                 self.testo(tr("Timer terminato"), D2D_RECT_F { left: sx + 42.0, top: alto, right: dx - 18.0, bottom: basso }, 13.0, S, Sx, bianco(T1));
             }
         }
+    }
+
+    /// Sotto la pillola, che resta com'è: chi aspetta una risposta.
+    pub(crate) fn richiesta(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState) {
+        let Some(ev) = m.evento.clone() else { return };
+        let (cy, t, tutto) = ((alto + basso) * 0.5 - 1.5, m.hud_eta, self.alfa);
+        self.zona(ok, r(sx, alto, dx - sx, basso - alto), HitId::Avviso);
+        let hov = m.hover[HitId::Avviso as usize];
+        self.pieno(r(sx + 17.0, alto, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
+        let (l, ix) = (21.0, sx + 28.0);
+        self.attorno(ix, cy, balzo(t - 0.10).max(0.01), 0.0, || {
+            let (chiave, segno) = crate::t3::figura(&ev.apri);
+            self.icona_app(&chiave, r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, segno);
+        });
+        let e = entra(t - 0.14);
+        self.alfa = tutto * e;
+        let dopo = tr("aspetta te");
+        let w = self.car.larghezza(dopo, 12.0, S);
+        let x = sx + 47.0 + 12.0 * (1.0 - e);
+        self.testo(&ev.titolo, D2D_RECT_F { left: x, top: cy - 12.0, right: dx - 29.0 - w, bottom: cy + 12.0 }, 13.0, S, Sx, bianco(T1));
+        self.testo(dopo, D2D_RECT_F { left: dx - 40.0 - w, top: cy - 12.0, right: dx - 18.0, bottom: cy + 12.0 }, 12.0, S, Dx, col(ARANCIO, 0.88 + 0.12 * hov));
+        self.alfa = tutto;
     }
 
     /// Attività dal vivo: ogni icona ha il suo piccolo gesto.

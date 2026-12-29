@@ -1054,6 +1054,9 @@ unsafe fn wnd_proc_inner(
                                 {
                                     ui.hover_dwell_since = Some(Instant::now());
                                 }
+                            } else if ui.motion.piano > 0.0 && ui.hover_dwell_since.is_none() && !ui.expanded_hover && !ui.clic && !ui.motion.avviso_cliccabile() {
+                                // Dalla riga di chi aspetta si è risaliti sulla pillola
+                                ui.hover_dwell_since = Some(Instant::now());
                             }
                         } else if ui.cursor_inside {
                             ui.cursor_inside = false;

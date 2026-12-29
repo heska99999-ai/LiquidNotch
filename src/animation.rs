@@ -9,6 +9,9 @@ use crate::theme::{
     NOTIF_BANNER_H, NOTIF_BANNER_W,
 };
 
+/// La riga che si apre sotto la pillola quando un agente aspetta.
+const RIGA_ATTESA: f32 = 34.0;
+
 /// Per quanti secondi respira la luce di chi aspetta.
 const RESPIRO: f32 = 30.0;
 
@@ -485,6 +488,10 @@ pub struct MotionState {
     pub next_ripple_idx: usize,
     pub phase: f32,
     pub hud_kind: TransientHudKind,
+    /// L'ultimo avviso mostrato: serve mentre svanisce
+    pub hud_visto: TransientHudKind,
+    /// Altezza della pillola quando resta intera e l'avviso le si apre sotto. 0 se l'avviso prende il suo posto
+    pub piano: f32,
     pub hud_remaining: f32,
     pub hud_total: f32,
     /// Secondi da quando è comparso l'avviso: guida le animazioni delle icone
@@ -582,6 +589,8 @@ impl MotionState {
             next_ripple_idx: 0,
             phase: 0.0,
             hud_kind: TransientHudKind::None,
+            hud_visto: TransientHudKind::None,
+            piano: 0.0,
             hud_remaining: 0.0,
             hud_total: 1.85,
             hud_eta: 0.0,
@@ -610,6 +619,7 @@ impl MotionState {
 
     pub fn trigger_hud(&mut self, kind: TransientHudKind, duration_secs: f32) {
         self.hud_kind = kind;
+        self.hud_visto = kind;
         self.hud_remaining = duration_secs;
         self.hud_total = duration_secs.max(0.2);
         self.hud_eta = 0.0;
@@ -703,7 +713,8 @@ impl MotionState {
         self.hud_remaining > 0.0
             && match self.hud_kind {
                 TransientHudKind::Notification => true,
-                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| !e.apri.is_empty()),
+                // Sotto la pillola intera conta solo la sua riga: sul resto si apre il pannello come sempre
+                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| !e.apri.is_empty()) && (self.piano <= 0.0 || self.cursor_y.target > self.top_y.target + self.piano),
                 _ => false,
             }
     }
@@ -944,24 +955,35 @@ impl MotionState {
         let show_hud =
             !expanded && self.hud_remaining > 0.0 && self.hud_kind != TransientHudKind::None;
 
+        let a_riposo = if data.media.playing && data.config.musica_davanti {
+            // Alle parole serve più posto
+            (COMPACT_MEDIA_W + if crate::parole::adesso(data).is_some() { 84.0 } else { 0.0 }, COMPACT_MEDIA_H)
+        } else {
+            (crate::voci::larga_pillola(data), COMPACT_IDLE_H)
+        };
         let (tw, th) = if expanded {
             (EXPANDED_W, EXPANDED_H)
         } else if show_hud && self.hud_kind == TransientHudKind::Notification {
             (NOTIF_BANNER_W, NOTIF_BANNER_H)
         } else if let (true, TransientHudKind::Evento, Some(e)) = (show_hud, self.hud_kind, &self.evento) {
-            e.misura()
+            if e.tipo == Tipo::T3Aspetta {
+                (a_riposo.0.max((150.0 + e.titolo.chars().count() as f32 * 7.4).clamp(236.0, 420.0)), a_riposo.1 + RIGA_ATTESA)
+            } else {
+                e.misura()
+            }
         } else if show_hud {
             (HUD_PILL_W, HUD_PILL_H)
         } else {
-            let (w, h) = if data.media.playing && data.config.musica_davanti {
-                // Alle parole serve più posto
-                (COMPACT_MEDIA_W + if crate::parole::adesso(data).is_some() { 84.0 } else { 0.0 }, COMPACT_MEDIA_H)
-            } else {
-                (crate::voci::larga_pillola(data), COMPACT_IDLE_H)
-            };
+            let (w, h) = a_riposo;
             // Si gonfia appena il cursore la tocca, prima di aprirsi
             if self.cursore_dentro { (w + 12.0, h + 4.0) } else { (w, h) }
         };
+        if show_hud {
+            let sotto = self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| e.tipo == Tipo::T3Aspetta);
+            self.piano = if sotto { a_riposo.1 } else { 0.0 };
+        } else if self.hud_t.pos < 0.01 {
+            self.piano = 0.0;
+        }
         let staccata = !expanded && !show_hud && !self.gioco && satellite.is_some();
         if staccata || self.bolla.pos < 0.05 {
             self.satellite = satellite.unwrap_or(Satellite::Notifiche);
@@ -983,6 +1005,7 @@ impl MotionState {
         self.su.set_target(if self.gioco && !show_hud { 1.0 } else { 0.0 });
 
         let is_notif_hud = show_hud && self.hud_kind == TransientHudKind::Notification;
+        let due_piani = show_hud && self.piano > 0.0;
         match data.config.style {
             NotchStyle::BezelNotch => {
                 self.top_y.set_target(0.0);
@@ -995,7 +1018,7 @@ impl MotionState {
                 });
                 self.bottom_r.set_target(if expanded {
                     34.0
-                } else if is_notif_hud {
+                } else if is_notif_hud || due_piani {
                     24.0
                 } else {
                     15.0
@@ -1006,7 +1029,7 @@ impl MotionState {
                 self.ear_r.set_target(0.0);
                 self.bottom_r.set_target(if expanded {
                     36.0
-                } else if is_notif_hud {
+                } else if is_notif_hud || due_piani {
                     28.0
                 } else {
                     th * 0.5
@@ -1481,6 +1504,36 @@ mod tests {
             m.step_dt(1.0 / 120.0, None, false, &d);
         }
         assert_eq!(m.da_saltare(&d), 11, "resta solo la bolla");
+    }
+
+    #[test]
+    fn chi_aspetta_non_copre_la_pillola() {
+        let passo = |m: &mut MotionState, d: &AppData, secondi: usize| {
+            for _ in 0..120 * secondi {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        passo(&mut m, &d, 1);
+        let (w, h) = (m.w.target, m.h.target);
+        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "a".into(), inizio: 0, aspetta: true }];
+        d.eventi_seq = 1;
+        d.eventi = vec![Evento { id: 1, tipo: Tipo::T3Aspetta, titolo: "a".into(), sotto: String::new(), apri: "x".into(), quando: Instant::now(), mini: None }];
+        passo(&mut m, &d, 2);
+        // La pillola è alta come prima e la riga sta sotto
+        assert_eq!((m.piano, m.h.target), (h, h + RIGA_ATTESA));
+        assert!(m.w.target >= w);
+        // Il clic sulla riga porta all'agente, sopra si apre il pannello
+        m.set_cursor(300.0, m.top_y.target + h + 10.0, true);
+        assert!(m.avviso_cliccabile());
+        m.set_cursor(300.0, m.top_y.target + 10.0, true);
+        assert!(!m.avviso_cliccabile());
+        // Risposto: torna com'era
+        m.set_cursor(0.0, 0.0, false);
+        d.t3.clear();
+        passo(&mut m, &d, 3);
+        assert_eq!((m.piano, m.h.target, m.w.target), (0.0, h, w));
     }
 
     #[test]

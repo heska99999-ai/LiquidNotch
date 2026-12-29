@@ -595,7 +595,8 @@ impl Renderer {
         let rivela = m.rivela.pos.clamp(0.0, 1.0);
         let compatto = 1.0 - morbido(0.0, 0.42, rivela);
         let hud = m.hud_t.pos.clamp(0.0, 1.0);
-        let scambio = hud * (1.0 - hud) * 4.0;
+        // Se la pillola resta intera non c'è niente da scambiare
+        let scambio = if m.piano > 0.0 { 0.0 } else { hud * (1.0 - hud) * 4.0 };
         let tr = if m.prev_tab == tab { 1.0 } else { m.tab_trans_t.pos.clamp(0.0, 1.0) };
         let scala = (w / EXPANDED_W).clamp(0.5, 1.03);
         k.compatto = [compatto, (1.0 - compatto) * 9.0 + scambio * 5.0, 1.0 + 0.22 * (1.0 - compatto), 0.0];
@@ -611,7 +612,13 @@ impl Renderer {
                 dc.SetTarget(&tele[2]);
                 dc.Clear(Some(&vuoto));
                 let a = 1.0 - morbido(0.0, 0.55, hud);
-                if a > 0.004 {
+                // Dove finisce la pillola: sotto, se c'è, sta la riga di chi aspetta
+                let mezzo = if m.piano > 0.0 { basso.min(alto + m.piano) } else { basso };
+                if m.piano > 0.0 {
+                    let gioco = if d.media.playing && d.config.musica_davanti { 0.0 } else { ((w - crate::voci::larga_pillola(d)) * 0.5).max(0.0) };
+                    self.alfa = 1.0;
+                    self.pillola(sx + gioco, dx - gioco, alto, mezzo, m, d);
+                } else if a > 0.004 {
                     self.alfa = a;
                     // Col mouse sulla bolla la pillola racconta di cosa si tratta
                     let sb = if bt > 0.5 { m.hover[HitId::Bolla as usize] } else { 0.0 };
@@ -632,7 +639,11 @@ impl Renderer {
                 let a = morbido(0.40, 1.0, hud);
                 if a > 0.004 {
                     self.alfa = a;
-                    self.avviso(sx, dx, alto, basso, exp < 0.25, m, d);
+                    if m.piano > 0.0 {
+                        self.richiesta(sx, dx, mezzo, basso, exp < 0.25, m);
+                    } else {
+                        self.avviso(sx, dx, alto, basso, exp < 0.25, m, d);
+                    }
                 }
             }
             if rivela > 0.004 {
