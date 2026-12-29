@@ -540,13 +540,13 @@ pub fn avvia(data: SharedData) {
         let mut ricordi = HashMap::new();
         loop {
             std::thread::sleep(Duration::from_millis(900));
-            giro(&data, &dir, &mut ricordi);
+            giro(&data, &dir, &mut ricordi, davanti);
         }
     });
 }
 
 /// Legge i biglietti, butta quelli a cui si è risposto e mostra gli altri.
-fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>) {
+fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, davanti: fn(&Processi, u32) -> bool) {
     let biglietti = leggi_cassetta(dir);
     if biglietti.is_empty() && ricordi.is_empty() {
         return;
@@ -565,13 +565,17 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>) {
         }
         let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
         // Chi ha quel terminale davanti lo vede già da sé
-        if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !finestra_di(&proc, b.pid).is_some_and(|h| h == unsafe { GetForegroundWindow() }) {
+        if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !davanti(&proc, b.pid) {
             annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f);
         }
         lavori.push(l);
     }
     ricordi.retain(|f, _| lavori.iter().any(|l| *l.thread == **f));
     crate::t3::pubblica(data, lavori, e_di_qui);
+}
+
+fn davanti(proc: &Processi, pid: u32) -> bool {
+    finestra_di(proc, pid).is_some_and(|h| h == unsafe { GetForegroundWindow() })
 }
 
 pub fn e_di_qui(thread: &str) -> bool {
@@ -768,7 +772,7 @@ mod tests {
         };
         let (data, mut ricordi) = (SharedData::default(), HashMap::new());
         let mut passa = || {
-            giro(&data, &dir, &mut ricordi);
+            giro(&data, &dir, &mut ricordi, |_, _| false);
             let g = data.lock().unwrap();
             (g.t3.iter().map(|l| l.titolo.to_string()).collect::<Vec<_>>(), g.eventi.len())
         };
