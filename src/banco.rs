@@ -590,6 +590,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("gruppi", true, ActiveTab::ControlCenter, None), ("gruppo_aperto", true, ActiveTab::ControlCenter, None), ("scarta", true, ActiveTab::ControlCenter, None), ("vuote", true, ActiveTab::ControlCenter, None),
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
+        ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
         ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None),
     ];
@@ -680,7 +681,13 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             }
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
+            "t3_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
+            "t3_aspetta_aperto" => d.config.style = crate::state::NotchStyle::FloatingPill,
             _ => {}
+        }
+        // SOLO=t3_ disegna soltanto le pagine che cominciano così
+        if std::env::var("SOLO").is_ok_and(|s| !nome.starts_with(&s)) {
+            continue;
         }
         for f in 0..220 {
             m.sync_targets(aperto, tab, notif, false, false, false, false, &d, None, None, None, None);

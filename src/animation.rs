@@ -9,6 +9,9 @@ use crate::theme::{
     NOTIF_BANNER_H, NOTIF_BANNER_W,
 };
 
+/// Per quanti secondi respira la luce di chi aspetta.
+const RESPIRO: f32 = 30.0;
+
 static PERIODO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 static FERME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -406,6 +409,11 @@ pub struct MotionState {
     pub interruttori: [Spring; INTERRUTTORI],
     /// Onda sul bordo a ritmo di musica.
     pub onda: f32,
+    /// Bordo acceso: un agente è fermo finché non gli si risponde
+    chiama: Spring,
+    chiama_eta: f32,
+    /// Le conversazioni che aspettavano al giro prima
+    in_attesa: Vec<std::sync::Arc<str>>,
     pub cursore_dentro: bool,
     /// C'è un gioco a schermo intero: si scende solo per gli avvisi, poi si torna su.
     pub gioco: bool,
@@ -514,6 +522,9 @@ impl MotionState {
             mic_on: Spring::molla(1.0, 0.3, 0.9).fine(),
             interruttori: [Spring::molla(0.0, 0.32, 0.78).fine(); INTERRUTTORI],
             onda: 0.0,
+            chiama: Spring::molla(0.0, 0.7, 1.0).fine(),
+            chiama_eta: 0.0,
+            in_attesa: Vec::new(),
             cursore_dentro: false,
             gioco: false,
             su: Spring::molla(0.0, 0.42, 0.84).fine(),
@@ -921,6 +932,14 @@ impl MotionState {
         self.notif_scroll.set_target(self.notif_scroll.target.clamp(0.0, max));
         self.mixer_t.set_target(if mixer_open { 1.0 } else { 0.0 });
 
+        let luce = data.config.avvisa.attesa && !data.silenzio;
+        let attesa: Vec<_> = data.t3.iter().filter(|l| l.aspetta && luce).map(|l| l.thread.clone()).collect();
+        if attesa.iter().any(|t| !self.in_attesa.contains(t)) {
+            self.chiama_eta = 0.0;
+        }
+        self.chiama.set_target(if attesa.is_empty() { 0.0 } else { 1.0 });
+        self.in_attesa = attesa;
+
         let satellite = quale_satellite(data);
         let show_hud =
             !expanded && self.hud_remaining > 0.0 && self.hud_kind != TransientHudKind::None;
@@ -1135,6 +1154,8 @@ impl MotionState {
             m.step(dt);
         }
         let onda = if data.media.playing { 1.0 } else { 0.0 };
+        self.chiama.step(dt);
+        self.chiama_eta = (self.chiama_eta + dt).min(RESPIRO + 1.0);
         self.onda += (onda - self.onda) * (dt * 5.0).min(1.0);
         self.w.step(dt);
         self.h.step(dt);
@@ -1236,7 +1257,7 @@ impl MotionState {
     }
 
     fn forme_in_moto(&self) -> bool {
-        [&self.bolla, &self.rivela, &self.lean, &self.orologio.t, &self.conto.t, &self.play, &self.mic_on]
+        [&self.bolla, &self.chiama, &self.rivela, &self.lean, &self.orologio.t, &self.conto.t, &self.play, &self.mic_on]
             .iter()
             .any(|m| !m.is_at_rest())
             || self.interruttori.iter().chain(&self.spie).any(|m| !m.is_at_rest())
@@ -1254,12 +1275,25 @@ impl MotionState {
         self.satellite == Satellite::T3 && self.bolla.target > 0.5
     }
 
+    /// Respira solo all'inizio: poi resta accesa e ferma, così un'attesa di ore non costa fotogrammi.
+    fn respira(&self) -> bool {
+        self.chiama.target > 0.5 && self.chiama_eta < RESPIRO && !FERME.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Quanto è acceso il bordo, da 0 a 1.
+    pub fn luce_attesa(&self) -> f32 {
+        const FERMA: f32 = 0.72;
+        let resta = if self.respira() { ((RESPIRO - self.chiama_eta) / 2.0).min(1.0) } else { 0.0 };
+        let onda = (self.chiama_eta * std::f32::consts::TAU / 3.2).sin() * 0.28;
+        self.chiama.pos.clamp(0.0, 1.0) * (FERMA + onda * resta)
+    }
+
     /// Quanti aggiornamenti del monitor si possono saltare. Se si muovono solo barre della musica, conto alla
-    /// rovescia o microfono ne basta uno su tre; per la sola bolla di T3, che gira per ore, uno su dodici.
+    /// rovescia, microfono o la luce di chi aspetta ne basta uno su tre; per la sola bolla di T3, che gira per ore, uno su dodici.
     pub fn da_saltare(&self, data: &AppData) -> u8 {
         if !self.solo_ambiente(data) {
             0
-        } else if data.media.playing || data.timer.running || data.audio.peak > 0.025 || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03) {
+        } else if self.respira() || data.media.playing || data.timer.running || data.audio.peak > 0.025 || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03) {
             2
         } else {
             11
@@ -1276,7 +1310,7 @@ impl MotionState {
     }
 
     pub fn is_animating(&self, data: &AppData) -> bool {
-        self.bolla_viva() || self.si_muove(data)
+        self.bolla_viva() || self.respira() || self.si_muove(data)
     }
 
     fn si_muove(&self, data: &AppData) -> bool {
@@ -1442,7 +1476,51 @@ mod tests {
             m.step_dt(1.0 / 120.0, None, false, &d);
         }
         assert!(m.is_animating(&d), "la bolla gira");
-        assert_eq!(m.da_saltare(&d), 11);
+        assert_eq!(m.da_saltare(&d), 2, "la luce respira");
+        for _ in 0..120 * 32 {
+            m.step_dt(1.0 / 120.0, None, false, &d);
+        }
+        assert_eq!(m.da_saltare(&d), 11, "resta solo la bolla");
+    }
+
+    #[test]
+    fn il_bordo_resta_acceso_finche_non_si_risponde() {
+        let passo = |m: &mut MotionState, d: &AppData, secondi: usize| {
+            for _ in 0..120 * secondi {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let lavoro = |t: &str, aspetta| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), inizio: 0, aspetta };
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        d.config.bolla.t3 = false;
+        d.t3 = vec![lavoro("a", false)];
+        passo(&mut m, &d, 3);
+        assert_eq!(m.luce_attesa(), 0.0, "chi lavora non chiama");
+        d.t3[0].aspetta = true;
+        passo(&mut m, &d, 3);
+        assert!(m.luce_attesa() > 0.4 && m.respira());
+        // Anche dopo un'ora è accesa, ma ferma
+        passo(&mut m, &d, 40);
+        assert!(m.luce_attesa() > 0.6 && !m.respira() && !m.is_animating(&d));
+        // Un'altra che aspetta richiama l'attenzione
+        d.t3.push(lavoro("b", true));
+        passo(&mut m, &d, 1);
+        assert!(m.respira());
+        // Non disturbare la spegne, e così l'interruttore
+        d.silenzio = true;
+        passo(&mut m, &d, 3);
+        assert_eq!(m.luce_attesa(), 0.0);
+        (d.silenzio, d.config.avvisa.attesa) = (false, false);
+        passo(&mut m, &d, 3);
+        assert_eq!(m.luce_attesa(), 0.0);
+        d.config.avvisa.attesa = true;
+        passo(&mut m, &d, 3);
+        assert!(m.luce_attesa() > 0.4);
+        // Risposto a tutte: si spegne
+        d.t3.iter_mut().for_each(|l| l.aspetta = false);
+        passo(&mut m, &d, 3);
+        assert!(m.luce_attesa() == 0.0 && !m.is_animating(&d));
     }
 
     #[test]

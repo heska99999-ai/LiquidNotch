@@ -27,7 +27,7 @@
 - **Clipboard.** The last things you copied, text and images, kept in memory only.
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
 - **Games.** It gets out of the way in full screen and only drops down for alerts that matter. When you quit you get playtime and peak temperatures.
-- **AI agents.** If you use [T3 Code](https://github.com/pingdotgg/t3code), see which chats are working or waiting for you, and how much of your session and weekly limits is left. The pill shows every agent you're using right now, side by side, or just the one you star.
+- **AI agents.** If you use [T3 Code](https://github.com/pingdotgg/t3code), see which chats are working or waiting for you, and how much of your session and weekly limits is left. The pill shows every agent you're using right now, side by side, or just the one you star. When an agent stops and needs your answer, the edge of the notch lights up and stays lit until you reply.
 
 Real glass, too: it bends and blurs what is actually behind it, live.
 

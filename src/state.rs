@@ -137,13 +137,15 @@ pub struct Avvisa {
     pub schermate: bool,
     pub saluto: bool,
     pub agenti: bool,
+    /// Il bordo si illumina finché un agente aspetta una risposta
+    pub attesa: bool,
     /// Solo portatili
     pub batteria: bool,
 }
 
 impl Default for Avvisa {
     fn default() -> Self {
-        Self { brani: true, dispositivi: true, scaricati: true, tasti: true, privacy: true, schermate: true, saluto: true, agenti: true, batteria: false }
+        Self { brani: true, dispositivi: true, scaricati: true, tasti: true, privacy: true, schermate: true, saluto: true, agenti: true, attesa: true, batteria: false }
     }
 }
 

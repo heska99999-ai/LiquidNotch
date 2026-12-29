@@ -16,6 +16,7 @@ cbuffer K : register(b0) {
     float4 lobo_b;
     float4 pannello; // rivelazione 0..1, transizione scheda 0..1, direzione, y sotto l'intestazione
     float4 compatto; // alfa, sfocatura, scala, -
+    float4 chiama;   // rgb, forza: qualcuno aspetta una risposta
 };
 Texture2D soft0 : register(t0);
 Texture2D sharp0 : register(t1);
@@ -142,6 +143,15 @@ float4 ps(VO i) : SV_Target {
         g = saturate(g) * saturate(1 - max(d, 0) / 26.0);
         fuori = float4(fuori.rgb * (1 - g) + accento.rgb * g, max(fuori.a, g * 0.75));
     }
+    if (chiama.w > 0.004) {
+        // Solo attorno a pillola e bolla: attaccato in alto il campo segue tutto il bordo dello schermo
+        float vicini = squadra(p - corpo.xy, corpo.zw, forma.x);
+        if (bolla.z > 0.5) vicini = min(vicini, length(p - bolla.xy) - bolla.z);
+        float o = max(d, 0);
+        float g = (0.62 * exp(-o / 3.2) + 0.38 * exp(-o / 9.0)) * saturate(1 - o / 26.0) * saturate(1 - max(vicini, 0) / 26.0);
+        g *= chiama.w * 0.80;
+        fuori = float4(fuori.rgb * (1 - g) + chiama.rgb * g, max(fuori.a, g));
+    }
     // Icona e numerino della bolla stanno sopra il vetro, come un adesivo: né ritagliati né attraversati dal bordo
     float4 adesivo = 0;
     bool su_bolla = bolla.z > 0 && compatto.x > 0.004 && length(p - bolla.xy) < bolla.z + 7.0;
@@ -238,6 +248,12 @@ float4 ps(VO i) : SV_Target {
     c += iride * exp(-abs(dentro - 3.4) / 1.7) * 0.050;
     float vicino = cursore.z * exp(-dc2 / 6400.0);
     c += lerp(float3(1, 1, 1), accento.rgb, 0.35) * vicino * (filo * 0.55 + exp(-dentro / 3.2) * 0.16);
+
+    // La luce di chi aspetta corre lungo tutto il bordo ed entra appena nel vetro
+    if (chiama.w > 0.004) {
+        c = lerp(c, chiama.rgb, filo * 0.85 * chiama.w);
+        c += chiama.rgb * exp(-dentro / 4.5) * 0.26 * chiama.w;
+    }
 
     c = saturate(c + (rumore(i.pos.xy) - 0.5) / 255.0);
     return sopra(adesivo, float4(c * copertura, copertura) + fuori * (1 - copertura));

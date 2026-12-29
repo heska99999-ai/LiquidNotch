@@ -279,6 +279,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             // A chi non ha T3 Code questa riga non dice niente
             if f.t3 {
                 v.push(g("", vec![Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.t3), Config(|c, _| c.t3 = !c.t3)),
+                    Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(c.t3),
                     Riga::new("robot", tr("Quota quasi finita"), tr("Quando un agente IA arriva al 90%"), Interruttore(c.avvisa.agenti), Config(|c, _| c.avvisa.agenti = !c.avvisa.agenti))]));
             }
             v

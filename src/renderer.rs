@@ -577,6 +577,10 @@ impl Renderer {
         k.accento = misto(acc, (m.onda * (0.34 - 0.20 * exp)).max(arrivo * 1.1));
         k.bande[0] = [m.eq_bars[0], m.eq_bars[1], m.eq_bars[2], m.eq_bars[3]];
         k.bande[1] = [m.eq_bars[4].max(arrivo), m.onda * 1.5 * (1.0 - exp), 0.0, 0.0];
+        // A pannello aperto resta un filo: lì c'è già scritto chi aspetta
+        // Su uno sfondo chiaro l'arancio pastello non si vede: più è chiaro, più si carica
+        let ambra = [0, 1, 2].map(|i| (ARANCIO[i] as f32 + ([255.0, 122.0, 0.0][i] - ARANCIO[i] as f32) * chiaro) as u8);
+        k.chiama = misto(ambra, m.luce_attesa() * (1.0 - 0.65 * exp));
         k.cursore = [m.cursor_x.pos, m.cursor_y.pos, m.cursor_glow.pos.clamp(0.0, 1.0), 0.0];
         for (o, rp) in k.onde.iter_mut().zip(&m.ripples) {
             *o = [rp.x, rp.y, if rp.active { rp.t } else { 1.0 }, rp.forza];

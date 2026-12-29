@@ -38,6 +38,7 @@ pub struct Uniformi {
     pub lobo_b: [f32; 4],
     pub pannello: [f32; 4],
     pub compatto: [f32; 4],
+    pub chiama: [f32; 4],
 }
 
 /// Texture su cui Direct2D disegna e che lo shader legge.

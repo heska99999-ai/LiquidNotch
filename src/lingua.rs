@@ -378,6 +378,8 @@ const TESTI: &[(&str, &str)] = &[
     ("rimasto", "left"),
     ("Usato", "Used"),
     ("Rimasto", "Left"),
+    ("Luce quando aspetta te", "Glow when it needs you"),
+    ("Il bordo resta acceso finché un agente non ha la tua risposta", "The edge stays lit until an agent has your answer"),
     ("Quote degli agenti", "Agent limits"),
     ("Quanto resta, come in T3 Code, oppure quanto hai usato", "What's left, like in T3 Code, or what you've used"),
     ("{}: resta il {}", "{}: {} left"),
