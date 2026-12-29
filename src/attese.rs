@@ -533,6 +533,11 @@ fn titolo(b: &Biglietto) -> String {
     }
 }
 
+/// Quando il titolo non ci sta, conta di più quale progetto aspetta: chi è l'agente si può lasciare fuori.
+pub fn in_breve(titolo: &str) -> &str {
+    titolo.split_once(" · ").map_or(titolo, |(_, cartella)| cartella)
+}
+
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
         aggiorna_percorsi();
@@ -742,6 +747,7 @@ mod tests {
     fn il_titolo_dice_agente_e_cartella() {
         let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0 };
         assert_eq!([titolo(&b(r"C:\lavori\sito\")), titolo(&b("/x/api")), titolo(&b(""))], ["Codex · sito", "Codex · api", "Codex"]);
+        assert_eq!([in_breve("Codex · sito"), in_breve("Codex · a · b"), in_breve("Codex")], ["sito", "a · b", "Codex"]);
     }
 
     #[test]

@@ -400,7 +400,7 @@ impl Renderer {
 
     /// Al posto della pillola mentre il mouse è sulla bolla: di cosa si tratta e cosa succede con un clic.
     pub(crate) fn sbircia(&self, sx: f32, dx: f32, alto: f32, basso: f32, m: &MotionState, d: &AppData) {
-        let (titolo, dopo) = match m.satellite {
+        let (mut titolo, dopo) = match m.satellite {
             Satellite::T3 => {
                 let Some(l) = crate::t3::principale(d) else { return };
                 let t = if d.t3.len() > 1 && !l.aspetta { tf("{} conversazioni al lavoro", &[&d.t3.len()]) } else { l.titolo.to_string() };
@@ -418,6 +418,9 @@ impl Renderer {
                 }
             }
         };
+        if m.satellite == Satellite::T3 && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 && crate::t3::principale(d).is_some_and(|l| crate::attese::e_di_qui(&l.thread) && *l.titolo == *titolo) {
+            titolo = crate::attese::in_breve(&titolo).to_string();
+        }
         let mut w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
         // Che aspetta lo dicono già la luce e il punto interrogativo: se manca lo spazio, conta di più il nome
         let aspetta = m.satellite == Satellite::T3 && crate::t3::principale(d).is_some_and(|l| l.aspetta);
