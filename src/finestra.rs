@@ -39,8 +39,8 @@ const TESTATA: f32 = 74.0;
 const RIGA: f32 = 60.0;
 const FONDO: [u8; 3] = [21, 23, 31];
 const T1: f32 = 0.96;
-const T2: f32 = 0.60;
-const T3: f32 = 0.38;
+const T2: f32 = 0.68;
+const T3: f32 = 0.54;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const OGNI_SECONDO: usize = 1;

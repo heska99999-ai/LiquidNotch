@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{
@@ -24,13 +24,22 @@ pub fn primo_avvio() -> bool {
 }
 
 pub fn load_config() -> AppConfig {
-    let mut cfg = config_path()
-        .and_then(|p| fs::read_to_string(p).ok())
-        .and_then(|s| serde_json::from_str::<AppConfig>(s.trim_start_matches('\u{feff}')).ok())
-        .unwrap_or_default();
+    let mut cfg = config_path().map(|p| leggi_config(&p)).unwrap_or_default();
     cfg.sistema_valori();
     cfg.autostart = is_autostart_enabled();
     cfg
+}
+
+/// Un file che non si legge più viene messo da parte: il prossimo salvataggio lo sovrascriverebbe.
+fn leggi_config(p: &Path) -> AppConfig {
+    let Ok(byte) = fs::read(p) else {
+        return AppConfig::default();
+    };
+    let letta = std::str::from_utf8(&byte).ok().and_then(|s| serde_json::from_str(s.trim_start_matches('\u{feff}')).ok());
+    letta.unwrap_or_else(|| {
+        let _ = fs::copy(p, p.with_extension("json.rotto"));
+        AppConfig::default()
+    })
 }
 
 pub fn save_config(cfg: &AppConfig) {
@@ -94,6 +103,20 @@ pub fn set_autostart(enabled: bool) -> bool {
 mod tests {
     use super::*;
     use crate::state::NotchStyle;
+
+    #[test]
+    fn una_config_rotta_si_mette_da_parte() {
+        let dir = std::env::temp_dir().join(format!("liquidnotch-config-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (p, rotta) = (dir.join("config.json"), dir.join("config.json.rotto"));
+        fs::write(&p, serde_json::to_string(&AppConfig { pinned: true, ..Default::default() }).unwrap()).unwrap();
+        assert!(leggi_config(&p).pinned);
+        assert!(!rotta.exists());
+        fs::write(&p, "{\"pinned\": tr").unwrap();
+        assert!(!leggi_config(&p).pinned);
+        assert_eq!(fs::read_to_string(&rotta).unwrap(), "{\"pinned\": tr");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn config_serde_roundtrip() {

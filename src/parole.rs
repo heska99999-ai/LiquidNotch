@@ -1,5 +1,5 @@
 //! Testi delle canzoni a tempo, da lrclib.net. Spenti finché non si accendono: per cercarli vanno mandati
-//! titolo, artista, album e durata del brano. Restano solo in memoria.
+//! titolo e artista del brano. Restano solo in memoria.
 use std::sync::Arc;
 use std::time::Duration;
 

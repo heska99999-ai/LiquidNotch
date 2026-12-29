@@ -18,8 +18,8 @@ pub(crate) const M: i32 = 550; // medio
 pub(crate) const S: i32 = 650; // semigrassetto
 
 pub(crate) const T1: f32 = 0.97;
-pub(crate) const T2: f32 = 0.62;
-pub(crate) const T3: f32 = 0.38;
+pub(crate) const T2: f32 = 0.76;
+pub(crate) const T3: f32 = 0.62;
 
 /// Angoli delle lastre.
 const RAGGIO: f32 = 16.0;
@@ -1310,7 +1310,7 @@ impl Renderer {
         let q = r(sx + 324.0, y, dx - sx - 324.0, 166.0);
         self.tessera(q, RAGGIO, 0.0);
         let (cx, cy) = ((q.left + q.right) * 0.5, y + 83.0);
-        let libero = if t.running { 0.35 } else { 1.0 };
+        let libero = if t.running { 0.45 } else { 1.0 };
         // Tacche come su una ghiera, che scorrono con i numeri
         for k in -14..=14 {
             let dist = k as f32 / 4.0 - m.ruota.pos.fract() + if m.ruota.pos.fract() > 0.5 { 1.0 } else { 0.0 };
