@@ -2,7 +2,7 @@
 
 <p align="center">A liquid glass notch for Windows 11. It sits at the top of your screen, shows what you choose at a glance,<br>and opens into a full panel when you hover over it.</p>
 
-<p align="center"><a href="docs/demo.mp4"><img src="docs/demo.webp" alt="LiquidNotch demo: the panel, music, notifications and alerts" width="860"></a><br><sub>Click for the full quality video. The data in it is made up.</sub></p>
+<p align="center"><img src="docs/demo.webp" alt="LiquidNotch demo: the panel, music, notifications and alerts" width="860"><br><sub>Rendered by the app itself, with made-up data. <a href="docs/demo.mp4?raw=true">Download the 60 fps video</a></sub></p>
 
 ![The pill in different states](docs/pill.png)
 

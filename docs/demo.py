@@ -108,7 +108,8 @@ def main():
     app = subprocess.Popen([EXE, "--banco", os.path.join(OUT, "-"), OUT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                            env={**os.environ, "FILM": "1", "SCALA": "2"})
     enc = subprocess.Popen(["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
-                            "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-threads", "6", "-pix_fmt", "yuv420p", "-movflags", "+faststart", mp4], stdin=subprocess.PIPE)
+                            "-vf", "scale=out_color_matrix=bt709:out_range=tv", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                            "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-g", "120", "-threads", "6", "-movflags", "+faststart", mp4], stdin=subprocess.PIPE)
     n = int(SECONDS * FPS)
     queue, ahead, pool = Queue(4), Queue(8), ThreadPoolExecutor(5)
 
@@ -143,8 +144,8 @@ def main():
         enc.stdin.write(frame.tobytes())
     enc.stdin.close()
     enc.wait()
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=25,scale=960:-2:flags=lanczos", "-c:v", "libwebp_anim", "-lossless", "0",
-                    "-q:v", "62", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=25,scale=1120:-2:flags=lanczos", "-c:v", "libwebp_anim", "-lossless", "0",
+                    "-q:v", "58", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
 
 
 main()
