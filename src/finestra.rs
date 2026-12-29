@@ -324,6 +324,10 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             if f.t3 || !f.terminale.is_empty() {
                 let qualcuno = c.t3 && f.t3 || f.terminale.iter().any(|t| t.1 == Stato::Acceso);
                 ia.push(Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(qualcuno));
+                ia.push(Riga::new("eye", tr("Mostra cosa chiedono"), tr("Il comando, il file o la domanda, sotto a chi aspetta"), Interruttore(c.chiedono), Config(|c, _| c.chiedono = !c.chiedono)).se(qualcuno));
+                let claude = f.terminale.iter().any(|t| STRUMENTI[t.0 as usize].nome == "Claude Code" && t.1 == Stato::Acceso);
+                let spiega = if claude { tr("Consenti, nega o scegli: per Claude Code, anche dentro T3 Code") } else { tr("Prima collega Claude Code qui sotto") };
+                ia.push(Riga::new("check-circle", tr("Rispondi dal notch"), spiega, Interruttore(c.rispondi && claude), Config(|c, _| c.rispondi = !c.rispondi)).se(c.chiedono && claude));
                 v.push(g("", ia));
             }
             if !f.terminale.is_empty() || f.antigravity {

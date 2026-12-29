@@ -28,6 +28,7 @@ mod parole;
 mod pile;
 mod processi;
 mod renderer;
+mod richiesta;
 mod ripiano;
 mod scorciatoia;
 mod state;
@@ -539,6 +540,8 @@ impl UiState {
         match self.motion.satellite {
             // Chi aspetta viene prima di chi lavora. Se sono in tanti le righe tornano fuori, così si sceglie
             Satellite::T3 if aspettano.len() > 1 => return self.motion.mostra_attese(&d),
+            // Se si può rispondere da qui si apre la richiesta, altrimenti la chat
+            Satellite::T3 if aspettano.len() == 1 && t3::chiede(&d, aspettano[0]).is_some_and(|r| r.ascolta.is_some()) => return self.motion.mostra_attese(&d),
             Satellite::T3 if aspettano.len() == 1 => return self.vai_da(&aspettano[0].thread),
             Satellite::T3 if d.t3.len() == 1 => return self.vai_da(&d.t3[0].thread),
             Satellite::Notifiche if nuove.len() > 1 => {
@@ -1214,6 +1217,19 @@ unsafe fn wnd_proc_inner(
                             return;
                         }
 
+                        let scelta = HitId::SCELTA.iter().position(|h| Some(*h) == hit);
+                        if scelta.is_some() || matches!(hit, Some(HitId::RispSi | HitId::RispNo)) {
+                            let detto = scelta.map_or(if hit == Some(HitId::RispSi) { richiesta::SI } else { richiesta::NO }.to_string(), |i| i.to_string());
+                            if let Some((thread, a)) = ui.motion.a_chi_rispondere() {
+                                ui.motion.trigger_press(hit.unwrap(), mx, my);
+                                attese::rispondi(&thread, &a, &detto, &ui.data);
+                            }
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+                        // Leggere tutto è come premere la riga
+                        let hit = if hit == Some(HitId::RispVai) { Some(HitId::Attesa0) } else { hit };
                         if let Some(i) = HitId::ATTESA.iter().position(|h| Some(*h) == hit) {
                             ui.motion.trigger_press(HitId::ATTESA[i], mx, my);
                             if let Some(a) = ui.motion.attese.get(i) {
@@ -1543,6 +1559,7 @@ unsafe fn wnd_proc_inner(
                                 }
                                 HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Avviso | HitId::Ultimo => {}
                                 HitId::Attesa0 | HitId::Attesa1 | HitId::Attesa2 | HitId::Attesa3 | HitId::AttesaAltri => {}
+                                HitId::RispSi | HitId::RispNo | HitId::RispVai | HitId::Scelta0 | HitId::Scelta1 | HitId::Scelta2 | HitId::Scelta3 => {}
                                 // Già gestite sopra
                                 HitId::NotifCard0 | HitId::NotifCard1 | HitId::NotifCard2 | HitId::NotifCard3 | HitId::NotifCard4 => {}
                                 HitId::NotifDismiss0 | HitId::NotifDismiss1 | HitId::NotifDismiss2 | HitId::NotifDismiss3 | HitId::NotifDismiss4 => {}

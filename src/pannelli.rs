@@ -2,9 +2,11 @@
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1GeometrySink;
 
-use crate::animation::{minuti, righe_attesa, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RIGA_ATTESA, RITAGLI};
+use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, PRONTA, RIGA_ATTESA, RITAGLI};
 use crate::appunti::Cosa;
 use crate::caratteri::Lato::{self, *};
+use crate::caratteri::FISSO;
+use crate::richiesta::{Che, Modo, Richiesta, Scheda, BORDO, PASSO_SCELTA, PULSANTE, RIGA};
 use crate::eventi::Tipo;
 use crate::lingua::{decimale, gradi, tf, tr};
 use crate::processi::Fase;
@@ -507,7 +509,8 @@ impl Renderer {
         let alta = RIGA_ATTESA;
         // Mentre il vetro si apre o si chiude, una riga si vede solo quando c'è già dentro
         let dentro = |y: f32| ((basso - y - alta + 14.0) / 10.0).clamp(0.0, 1.0);
-        for (i, a) in m.attese.iter().take(righe_attesa(m.attese.len())).enumerate() {
+        let in_vista = m.attese_in_vista();
+        for (i, a) in m.attese.iter().take(in_vista).enumerate() {
             let (l, id) = (&a.lavoro, HitId::ATTESA[i]);
             let y = alto + a.y.pos;
             let cy = y + alta * 0.5 - 1.5;
@@ -525,7 +528,11 @@ impl Renderer {
             });
             let e = entra(t - 0.14);
             self.alfa *= e;
-            let dopo = if l.chi.is_empty() { tr("aspetta te").to_string() } else { tf("{} aspetta te", &[&l.chi]) };
+            let dopo = match &a.scheda {
+                Some((r, _)) => format!("{} {}", if l.chi.is_empty() { tr("L'agente") } else { &l.chi }, r.cosa()),
+                None if l.chi.is_empty() => tr("aspetta te").to_string(),
+                None => tf("{} aspetta te", &[&l.chi]),
+            };
             let w = self.car.larghezza(&dopo, 12.0, S);
             let x = sx + 47.0 + 12.0 * (1.0 - e);
             // Col mouse sopra una freccia dice che di lì si va
@@ -533,10 +540,13 @@ impl Renderer {
             self.testo(crate::t3::in_riga(l), D2D_RECT_F { left: x, top: cy - 12.0, right: fine - w - 11.0, bottom: cy + 12.0 }, 13.0, S, Sx, bianco(T1));
             self.testo(&dopo, D2D_RECT_F { left: fine - w - 4.0, top: cy - 12.0, right: fine, bottom: cy + 12.0 }, 12.0, S, Dx, col(ARANCIO, 0.88 + 0.12 * hov));
             self.icona("caret-right!", dx - 21.0, cy, 11.0, col(ARANCIO, hov));
+            if let Some((r, s)) = &a.scheda {
+                self.alfa = tutto * e;
+                self.richiesta(sx, dx, y + alta - 1.0, basso, ok, r, s, a.pronta, id, m);
+            }
         }
-        let in_vista = righe_attesa(m.attese.len());
         if m.attese.len() > in_vista {
-            let y = alto + alta * in_vista as f32;
+            let y = alto + m.attese[in_vista].y.pos;
             self.zona(ok, r(sx, y, dx - sx, alta), HitId::AttesaAltri);
             self.alfa = tutto * dentro(y);
             self.pieno(r(sx + 17.0, y, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
@@ -544,6 +554,64 @@ impl Renderer {
             self.testo(&t, r(sx + 18.0, y, dx - sx - 36.0, alta - 3.0), 12.0, S, Centro, col(ARANCIO, 0.88 + 0.12 * m.hover[HitId::AttesaAltri as usize]));
         }
         self.alfa = tutto;
+    }
+
+    /// Cosa chiede, parola per parola, e i pulsanti per rispondere.
+    #[allow(clippy::too_many_arguments)]
+    fn richiesta(&mut self, sx: f32, dx: f32, y: f32, basso: f32, ok: bool, q: &Richiesta, s: &Scheda, eta: f32, riga: HitId, m: &MotionState) {
+        let base = self.alfa;
+        // Il vetro si sta ancora aprendo: si vede solo quello che c'è già dentro
+        let dentro = |giu: f32| ((basso - giu + 8.0) / 10.0).clamp(0.0, 1.0);
+        let domanda = q.che == Che::Domanda;
+        let (x0, x1) = (sx + 14.0, dx - 14.0);
+        let testo = s.righe.len() as f32 * RIGA + 2.0 * BORDO;
+        self.alfa = base * dentro(y + testo * 0.5);
+        if !domanda {
+            self.pieno(r(x0, y, x1 - x0, testo), 11.0, rgba(8, 10, 22, 0.34));
+        }
+        for (i, t) in s.righe.iter().enumerate() {
+            let ry = y + BORDO + i as f32 * RIGA;
+            self.alfa = base * dentro(ry + RIGA);
+            let (corpo, peso, c) = if domanda { (13.0, M, bianco(T1)) } else { (11.5, FISSO, bianco(if i == 0 || q.che != Che::File { 0.94 } else { 0.66 })) };
+            self.testo(t, D2D_RECT_F { left: x0 + if domanda { 4.0 } else { 11.0 }, top: ry, right: x1, bottom: ry + RIGA }, corpo, peso, Sx, c);
+        }
+        if s.modo == Modo::Guarda {
+            self.zona(ok, r(sx, y, dx - sx, s.alta), riga);
+            self.alfa = base;
+            return;
+        }
+        // Finché non si possono premere si vedono appena
+        let accesi = 0.35 + 0.65 * ((eta - PRONTA + 0.2) / 0.2).clamp(0.0, 1.0);
+        let premibili = ok && eta >= PRONTA;
+        let tasto = |se: &mut Self, b: D2D_RECT_F, t: &str, tinta: Option<[u8; 3]>, id: HitId| {
+            let (h, p) = (m.hover[id as usize], m.press[id as usize]);
+            se.zona(premibili, b, id);
+            se.alfa = base * dentro(b.bottom) * accesi;
+            let raggio = (b.bottom - b.top) * 0.5;
+            se.attorno((b.left + b.right) * 0.5, (b.top + b.bottom) * 0.5, 1.0 + 0.008 * h - 0.03 * p, 0.0, || {
+                match tinta {
+                    Some(c) => se.pieno(b, raggio, col(c, 0.80 + 0.20 * h)),
+                    None => se.tessera(b, raggio, h),
+                }
+                let c = if tinta.is_some() { inchiostro(0.95) } else { bianco(T1) };
+                se.testo(t, D2D_RECT_F { left: b.left + 12.0, right: b.right - 12.0, ..b }, 12.5, S, Centro, c);
+            });
+        };
+        let mut yb = y + testo;
+        if s.modo == Modo::Scegli {
+            yb += 2.0;
+            for (t, id) in q.scelte.iter().zip(HitId::SCELTA) {
+                tasto(self, r(x0, yb, x1 - x0, PASSO_SCELTA - 4.0), t, None, id);
+                yb += PASSO_SCELTA;
+            }
+        } else {
+            yb += 8.0;
+            let w = (x1 - x0 - 8.0) * 0.5;
+            tasto(self, r(x0, yb, w, PULSANTE), tr("Nega"), None, HitId::RispNo);
+            let (t, tinta, id) = if s.modo == Modo::Consenti { (tr("Consenti"), Some(VERDE), HitId::RispSi) } else { (tr("Leggi tutto nella chat"), None, HitId::RispVai) };
+            tasto(self, r(x0 + w + 8.0, yb, w, PULSANTE), t, tinta, id);
+        }
+        self.alfa = base;
     }
 
     /// Attività dal vivo: ogni icona ha il suo piccolo gesto.

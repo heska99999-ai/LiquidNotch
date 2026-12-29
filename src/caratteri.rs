@@ -12,6 +12,8 @@ static SEGNI: &[u8] = include_bytes!("../risorse/Phosphor-Bold.ttf");
 /// Pesi speciali: le icone e i segni piccoli.
 pub const ICONA: i32 = 0;
 pub const SEGNO: i32 = -1;
+/// Comandi e percorsi: Consolas, che in Windows c'è sempre. Ogni carattere è largo uguale.
+pub const FISSO: i32 = -2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Lato {
@@ -67,15 +69,16 @@ impl Caratteri {
             return f.clone();
         }
         let f = unsafe {
-            let (nome, racc): (PCWSTR, IDWriteFontCollection) = match peso {
-                ICONA => (w!("Phosphor-Duotone"), self.icone.cast().unwrap()),
-                SEGNO => (PCWSTR(self.nome_segni.as_ptr()), self.segni.cast().unwrap()),
-                _ => (w!("Inter"), self.testi.cast().unwrap()),
+            let (nome, racc): (PCWSTR, Option<IDWriteFontCollection>) = match peso {
+                ICONA => (w!("Phosphor-Duotone"), self.icone.cast().ok()),
+                SEGNO => (PCWSTR(self.nome_segni.as_ptr()), self.segni.cast().ok()),
+                FISSO => (w!("Consolas"), None),
+                _ => (w!("Inter"), self.testi.cast().ok()),
             };
             let f = self
                 .dw
                 .CreateTextFormat(
-                    nome, &racc, DWRITE_FONT_WEIGHT(match peso { ICONA => 400, SEGNO => 700, p => p }),
+                    nome, racc.as_ref(), DWRITE_FONT_WEIGHT(match peso { ICONA | FISSO => 400, SEGNO => 700, p => p }),
                     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, corpo, w!("it-IT"),
                 )
                 .expect("formato testo");

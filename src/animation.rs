@@ -13,10 +13,14 @@ use crate::theme::{
 pub const RIGA_ATTESA: f32 = 34.0;
 /// Oltre queste, un'ultima riga dice quanti altri.
 const RIGHE_ATTESA: usize = 4;
+/// Lo spazio sotto alla pillola per tutte le righe insieme, scheda compresa.
+const SPAZIO_ATTESE: f32 = 216.0;
+/// Un pulsante appena comparso non si può ancora premere: il clic poteva essere per quello che c'era prima.
+pub const PRONTA: f32 = 0.6;
 
 /// Quante righe hanno il loro agente. Se non ci stanno tutti, l'ultimo posto dice quanti altri sono.
-pub fn righe_attesa(n: usize) -> usize {
-    if n > RIGHE_ATTESA { RIGHE_ATTESA - 1 } else { n }
+fn righe_attesa(n: usize, posto: usize) -> usize {
+    if n > posto { posto.saturating_sub(1).max(1) } else { n }
 }
 
 /// Per quanti secondi respira la luce di chi aspetta.
@@ -121,6 +125,14 @@ pub enum HitId {
     Attesa2,
     Attesa3,
     AttesaAltri,
+    // Rispondere a chi aspetta
+    RispSi,
+    RispNo,
+    RispVai,
+    Scelta0,
+    Scelta1,
+    Scelta2,
+    Scelta3,
     // Ripiano dei file: cinque posti in vista
     TabFile,
     Rip0,
@@ -212,6 +224,7 @@ impl HitId {
     pub const RITAGLIO: [HitId; RITAGLI] = [HitId::Rit0, HitId::Rit1, HitId::Rit2, HitId::Rit3];
     pub const RITAGLIO_VIA: [HitId; RITAGLI] = [HitId::RitVia0, HitId::RitVia1, HitId::RitVia2, HitId::RitVia3];
     pub const ATTESA: [HitId; RIGHE_ATTESA] = [HitId::Attesa0, HitId::Attesa1, HitId::Attesa2, HitId::Attesa3];
+    pub const SCELTA: [HitId; crate::richiesta::SCELTE] = [HitId::Scelta0, HitId::Scelta1, HitId::Scelta2, HitId::Scelta3];
     pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
     pub const PROC_VIA: [HitId; 4] = [HitId::ProcVia0, HitId::ProcVia1, HitId::ProcVia2, HitId::ProcVia3];
 }
@@ -654,24 +667,55 @@ impl MotionState {
             match self.attese.iter_mut().find(|a| a.lavoro.thread == l.thread) {
                 Some(a) => a.lavoro = l.clone(),
                 None => {
-                    let y = righe_attesa(self.attese.len()) as f32 * RIGA_ATTESA;
-                    self.attese.push(Attesa { lavoro: l.clone(), eta: 0.0, y: Spring::molla(y, 0.34, 0.9).with_precision(0.05, 0.3) });
+                    let y = self.attese.iter().take(self.attese_in_vista()).map(Attesa::alta).sum();
+                    self.attese.push(Attesa { lavoro: l.clone(), eta: 0.0, y: Spring::molla(y, 0.34, 0.9).with_precision(0.05, 0.3), scheda: None, pronta: 0.0 });
                 }
             }
         }
-        for (i, a) in self.attese.iter_mut().enumerate() {
-            a.y.set_target(i as f32 * RIGA_ATTESA);
+        // Una alla volta si legge cosa chiede: quella già aperta resta, poi la prima che lo dice. Mai sopra a un gioco
+        let chiede = |a: &Attesa| crate::t3::chiede(d, &a.lavoro).filter(|_| !self.gioco);
+        let aperta = self.attese.iter().position(|a| a.scheda.is_some() && chiede(a).is_some()).or_else(|| self.attese.iter().position(|a| chiede(a).is_some()));
+        let richiesta = aperta.and_then(|i| chiede(&self.attese[i]));
+        if let Some(i) = aperta {
+            self.attese[..=i].rotate_right(1);
         }
+        let spazio = SPAZIO_ATTESE - RIGA_ATTESA * if self.attese.len() > 1 { 2.0 } else { 1.0 };
+        let mut y = 0.0;
+        for (i, a) in self.attese.iter_mut().enumerate() {
+            let nuova = richiesta.as_ref().filter(|_| i == 0).map(|r| (r.clone(), r.scheda(spazio)));
+            if a.scheda != nuova {
+                // È cambiato quello che si legge: i pulsanti ripartono da spenti, un clic già in volo non conta
+                (a.scheda, a.pronta) = (nuova, 0.0);
+            }
+            a.y.set_target(y);
+            y += a.alta();
+        }
+    }
+
+    /// Quante righe si vedono: con una scheda aperta ce ne stanno meno.
+    pub fn attese_in_vista(&self) -> usize {
+        let scheda = self.attese.first().map_or(0.0, |a| a.alta() - RIGA_ATTESA);
+        righe_attesa(self.attese.len(), (((SPAZIO_ATTESE - scheda) / RIGA_ATTESA) as usize).min(RIGHE_ATTESA))
+    }
+
+    /// La conversazione e il gancio a cui va la risposta, se i pulsanti si possono già premere.
+    pub fn a_chi_rispondere(&self) -> Option<(std::sync::Arc<str>, std::sync::Arc<str>)> {
+        let a = self.attese.first().filter(|a| a.pronta >= PRONTA && self.hud_remaining > 0.0)?;
+        Some((a.lavoro.thread.clone(), a.scheda.as_ref()?.0.ascolta.clone()?))
     }
 
     /// Quanto sono larghe e alte le righe tutte insieme.
     fn misura_attese(&self) -> (f32, f32) {
-        let lunga = self.attese.iter().take(righe_attesa(self.attese.len())).map(|a| {
+        use crate::richiesta::Che;
+        let n = self.attese_in_vista();
+        let lunga = self.attese.iter().take(n).map(|a| {
             let (t, c) = (crate::t3::in_riga(&a.lavoro).chars().count(), a.lavoro.chi.chars().count());
-            150.0 + (t + c) as f32 * 7.4
+            let Some((r, s)) = &a.scheda else { return (150.0 + (t + c) as f32 * 7.4).min(440.0) };
+            let testo = s.colonne() as f32 * if r.che == Che::Domanda { 7.4 } else { 6.4 } + 58.0;
+            (90.0 + (t + c + r.cosa().chars().count()) as f32 * 7.4).max(testo).clamp(340.0, 520.0)
         }).fold(0.0, f32::max);
-        let n = self.attese.len().min(RIGHE_ATTESA);
-        (lunga.clamp(236.0, 440.0), n as f32 * RIGA_ATTESA)
+        let alte: f32 = self.attese.iter().take(n).map(Attesa::alta).sum();
+        (lunga.max(236.0), alte + if n < self.attese.len() { RIGA_ATTESA } else { 0.0 })
     }
 
     pub fn trigger_hud(&mut self, kind: TransientHudKind, duration_secs: f32) {
@@ -1194,6 +1238,7 @@ impl MotionState {
 
         for a in &mut self.attese {
             a.eta += dt;
+            a.pronta += dt;
             a.y.step(dt);
         }
 
@@ -1472,6 +1517,16 @@ pub struct Attesa {
     pub lavoro: crate::t3::Lavoro,
     pub eta: f32,
     pub y: Spring,
+    /// Aperta sotto alla riga: cosa chiede, e come sta sullo schermo
+    pub scheda: Option<(std::sync::Arc<crate::richiesta::Richiesta>, crate::richiesta::Scheda)>,
+    /// Secondi da quando si legge questa richiesta
+    pub pronta: f32,
+}
+
+impl Attesa {
+    fn alta(&self) -> f32 {
+        RIGA_ATTESA + self.scheda.as_ref().map_or(0.0, |s| s.1.alta)
+    }
 }
 
 /// Aspettava una risposta e l'ha già avuta. Il titolo può cambiare o essere uguale a un altro: conta la conversazione.
@@ -1663,6 +1718,84 @@ mod tests {
         m.mostra_attese(&d);
         passo(&mut m, &d, 0.5);
         assert_eq!((m.attese.len(), m.h.target), (5, h + 4.0 * RIGA_ATTESA));
+    }
+
+    #[test]
+    fn si_risponde_a_una_richiesta_alla_volta() {
+        use crate::richiesta::{Che, Modo, Richiesta};
+        let passo = |m: &mut MotionState, d: &AppData, secondi: f32| {
+            for _ in 0..(120.0 * secondi) as usize {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let lavoro = |t: &str| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), chi: "Claude".into(), inizio: 0, aspetta: true };
+        let chiede = |t: &str, c: &str| (std::sync::Arc::from(t), std::sync::Arc::new(Richiesta { ascolta: Some(format!("cli:{t}-{c}:1").into()), ..Richiesta::nuova(Che::Comando, c) }));
+        let a_chi = |m: &MotionState| m.a_chi_rispondere().map(|(t, a)| format!("{t} {a}"));
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        passo(&mut m, &d, 0.1);
+        let h = m.h.target;
+        // La prima non dice cosa vuole, la seconda sì: si apre quella, e sta in cima
+        d.t3 = vec![lavoro("a"), lavoro("b"), lavoro("c")];
+        d.richieste = vec![chiede("b", "uno"), chiede("c", "due")];
+        m.mostra_attese(&d);
+        passo(&mut m, &d, 0.4);
+        assert_eq!(m.attese.iter().map(|a| (&*a.lavoro.thread, a.scheda.is_some())).collect::<Vec<_>>(), [("b", true), ("a", false), ("c", false)]);
+        assert_eq!(m.h.target, h + 3.0 * RIGA_ATTESA + m.attese[0].scheda.as_ref().unwrap().1.alta);
+        // I pulsanti non si premono appena compaiono
+        assert_eq!(a_chi(&m), None);
+        passo(&mut m, &d, 0.4);
+        assert_eq!(a_chi(&m).as_deref(), Some("b cli:b-uno:1"));
+        // La stessa conversazione chiede un'altra cosa: si ricomincia da capo
+        d.richieste[0] = chiede("b", "tre");
+        passo(&mut m, &d, 0.4);
+        assert_eq!(a_chi(&m), None);
+        passo(&mut m, &d, 0.4);
+        assert_eq!(a_chi(&m).as_deref(), Some("b cli:b-tre:1"));
+        // Risposto: tocca a un'altra, e un doppio clic non la prende
+        d.t3.remove(1);
+        d.richieste.remove(0);
+        passo(&mut m, &d, 0.3);
+        assert!(&*m.attese[0].lavoro.thread == "c" && a_chi(&m).is_none());
+        passo(&mut m, &d, 0.5);
+        assert_eq!(a_chi(&m).as_deref(), Some("c cli:c-due:1"));
+        // Spente dalle impostazioni, o sopra a un gioco: solo le righe
+        d.config.rispondi = false;
+        passo(&mut m, &d, 1.0);
+        assert!(a_chi(&m).is_none() && m.attese[0].scheda.as_ref().unwrap().1.modo == Modo::Guarda);
+        (d.config.rispondi, d.config.chiedono) = (true, false);
+        passo(&mut m, &d, 1.0);
+        assert!(m.attese.iter().all(|a| a.scheda.is_none()));
+        d.config.chiedono = true;
+        m.gioco = true;
+        passo(&mut m, &d, 1.0);
+        assert!(m.attese.iter().all(|a| a.scheda.is_none()));
+    }
+
+    #[test]
+    fn le_richieste_ci_stanno_sempre_nel_vetro() {
+        use crate::richiesta::{Che, Richiesta};
+        for quanti in 1..7 {
+            for scelte in 0..=crate::richiesta::SCELTE {
+                for testo in ["corto", &"x ".repeat(300), &"riga\n".repeat(50)] {
+                    let (mut m, mut d) = (MotionState::new(), AppData::default());
+                    d.config.style = NotchStyle::FloatingPill;
+                    d.media.playing = true;
+                    let mut r = Richiesta::nuova(if scelte > 0 { Che::Domanda } else { Che::Comando }, testo);
+                    (r.scelte, r.ascolta) = (vec!["x".into(); scelte], Some("cli:x:1".into()));
+                    let r = std::sync::Arc::new(r);
+                    d.t3 = (0..quanti).map(|i| crate::t3::Lavoro { thread: i.to_string().into(), titolo: "t".into(), chi: "Claude".into(), inizio: 0, aspetta: true }).collect();
+                    d.richieste = d.t3.iter().map(|l| (l.thread.clone(), r.clone())).collect();
+                    m.mostra_attese(&d);
+                    for _ in 0..3 {
+                        m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, &d, None, None, None, None);
+                        m.step_dt(1.0 / 120.0, None, false, &d);
+                    }
+                    assert!(m.h.target <= crate::theme::CANVAS_H - 22.0, "{quanti} {scelte} {}: {}", testo.len(), m.h.target);
+                    assert!(m.w.target <= CANVAS_W - 12.0);
+                }
+            }
+        }
     }
 
     #[test]

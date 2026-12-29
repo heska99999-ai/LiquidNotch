@@ -93,6 +93,10 @@ pub struct AppConfig {
     pub aggiornamenti: bool,
     /// L'ultima versione già annunciata
     pub annunciata: String,
+    /// Sotto a chi aspetta si legge cosa chiede
+    pub chiedono: bool,
+    /// E gli si può rispondere da lì
+    pub rispondi: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -249,6 +253,8 @@ impl Default for AppConfig {
             animazioni: true,
             aggiornamenti: true,
             annunciata: String::new(),
+            chiedono: true,
+            rispondi: true,
         }
     }
 }
@@ -514,6 +520,9 @@ pub struct AppData {
     pub in_uso: [Option<String>; 2],
     pub ripiano: Vec<crate::ripiano::Voce>,
     pub t3: Vec<crate::t3::Lavoro>,
+    /// Cosa chiede chi aspetta: dai biglietti dei ganci, a cui si può rispondere, e dall'archivio di T3 Code
+    pub richieste: Vec<crate::t3::Chiesta>,
+    pub chieste_t3: Vec<crate::t3::Chiesta>,
     /// Gli agenti che si stanno usando in T3 Code
     pub usati: Vec<crate::agenti::Uso>,
     pub agenti: Vec<crate::agenti::Agente>,
@@ -564,6 +573,8 @@ impl Default for AppData {
             eventi_seq: 0,
             in_uso: [None, None],
             ripiano: Vec::new(),
+            richieste: Vec::new(),
+            chieste_t3: Vec::new(),
             t3: Vec::new(),
             usati: Vec::new(),
             agenti: Vec::new(),

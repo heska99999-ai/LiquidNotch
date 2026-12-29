@@ -646,6 +646,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
         ("t3_terminale", false, ActiveTab::ControlCenter, None), ("t3_terminale_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_due", false, ActiveTab::ControlCenter, Some(HitId::Attesa1)), ("ev_aspetta_tanti", false, ActiveTab::ControlCenter, None), ("ev_aspettano", false, ActiveTab::ControlCenter, None), ("ev_aspettano_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
+        ("ch_comando", false, ActiveTab::ControlCenter, Some(HitId::RispSi)), ("ch_lungo", false, ActiveTab::ControlCenter, Some(HitId::RispVai)), ("ch_file", false, ActiveTab::ControlCenter, Some(HitId::RispNo)), ("ch_domanda", false, ActiveTab::ControlCenter, Some(HitId::Scelta1)), ("ch_guarda", false, ActiveTab::ControlCenter, None), ("ch_tanti", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None),
     ];
     for (nome, aperto, tab, hover) in passi {
@@ -747,6 +748,25 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "ev_aspetta_via" => d.t3.truncate(1),
             "ev_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
             "ev_partita" => d.config.style = crate::state::NotchStyle::FloatingPill,
+            _ if nome.starts_with("ch_") => {
+                use crate::richiesta::{Che, Richiesta};
+                d.config.style = crate::state::NotchStyle::FloatingPill;
+                d.media.playing = false;
+                d.config.in_vista = crate::voci::di_partenza();
+                d.t3 = vec![lavoro("Landing page", 42, true)];
+                let mut r = match nome {
+                    "ch_lungo" => Richiesta::nuova(Che::Comando, &"cargo test --locked && cargo build --release && powershell -File pack.ps1 -Version 2.0.0 ".repeat(9)),
+                    "ch_file" => Richiesta::nuova(Che::File, "C:\\Users\\Alex\\projects\\website\\src\\pages\\checkout.tsx\nremoves 4 lines, adds 11"),
+                    "ch_domanda" => Richiesta { scelte: ["Keep the current layout", "Two columns", "Start over"].map(String::from).to_vec(), ..Richiesta::nuova(Che::Domanda, "Which layout should the pricing page use?") },
+                    _ => Richiesta::nuova(Che::Comando, "git push origin main"),
+                };
+                r.ascolta = Some("cli:x:1".into()).filter(|_| nome != "ch_guarda");
+                d.richieste = vec![(d.t3[0].thread.clone(), std::sync::Arc::new(r))];
+                if nome == "ch_tanti" {
+                    d.t3.extend([lavoro("Tests", 9, true), lavoro("Docs", 9, true)]);
+                }
+                m.mostra_attese(&d);
+            }
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
             "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), chi: "Claude Code".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],

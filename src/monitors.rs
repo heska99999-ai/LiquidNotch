@@ -5,7 +5,7 @@ pub(crate) mod backdrop;
 #[path = "brightness.rs"]
 mod brightness;
 #[path = "config.rs"]
-mod config;
+pub(crate) mod config;
 #[path = "media.rs"]
 mod media;
 #[path = "notifications.rs"]

@@ -2,7 +2,11 @@
 //!
 //! Ogni agente sa avviare un programma quando sta per chiedere un permesso. Chi accende il collegamento nelle
 //! impostazioni gli fa avviare questo stesso eseguibile con `--agente`: scrive un biglietto in una cartella ed
-//! esce subito, senza rispondere al posto di nessuno. Il notch legge i biglietti e li mostra come le attese di T3 Code.
+//! esce subito. Il notch legge i biglietti e li mostra come le attese di T3 Code.
+//!
+//! Con Claude Code chi ha scritto il biglietto può restare ad aspettare: se sul notch si preme un pulsante riporta
+//! la risposta, e intanto la domanda resta aperta anche dove è stata fatta. Vale chi risponde prima. Da solo non
+//! decide mai niente.
 //!
 //! Quasi nessun agente avvisa quando si risponde. L'attesa finisce al primo di questi segni: il diario della
 //! sessione è cresciuto, l'agente ha fatto partire un comando, è arrivato un altro messaggio, l'agente si è chiuso.
@@ -27,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::eventi::{annuncia, Tipo};
 use crate::lingua::tr;
+use crate::richiesta::Richiesta;
 use crate::state::SharedData;
 use crate::t3::Lavoro;
 
@@ -225,8 +230,11 @@ fn gancio_per(forma: Forma, chiave: &str, exe: &str, dico: &str) -> Value {
     match forma {
         Forma::Diretta => {
             let mut g = json!({ "type": "command", "command": exe.replace('\\', "/"), "args": [OPZIONE, chiave, dico] });
-            if chiave == "claude" {
-                g["async"] = json!(true);
+            match (chiave, dico) {
+                // Questo può restare in attesa della risposta: Claude Code intanto mostra la domanda lo stesso
+                ("claude", "chiede") => g["timeout"] = json!(PAZIENZA),
+                ("claude", _) => g["async"] = json!(true),
+                _ => {}
             }
             g
         }
@@ -293,8 +301,11 @@ fn aggiorna_percorsi() {
 
 // ── Dalla parte dell'agente ──────────────────────────────────────────────────
 
+/// Per quanti secondi si può aspettare una risposta: mezza giornata.
+const PAZIENZA: u32 = 43_200;
+
 /// Il biglietto lasciato da un agente che aspetta.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Biglietto {
     agente: String,
     cartella: String,
@@ -307,6 +318,14 @@ struct Biglietto {
     /// Se non è in un terminale ma nell'app di Codex: il collegamento che apre proprio quella chat
     #[serde(default, skip_serializing_if = "Option::is_none")]
     chat: Option<String>,
+    /// La conversazione di T3 Code, se l'agente lo usa lui
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<String>,
+    /// Il gancio che aspetta la risposta, e quando è partito
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ascolta: Option<(u32, u64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chiede: Option<Richiesta>,
 }
 
 fn cassetta() -> Option<PathBuf> {
@@ -318,7 +337,7 @@ pub fn chiamato() -> bool {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [OPZIONE, agente, dico] => {
-            let _ = gancio(agente, dico, &da_stdin(Duration::from_millis(1500)));
+            let _ = gancio(agente, dico, &da_stdin(Duration::from_millis(1500)), true);
             true
         }
         [OPZIONE, ..] => true,
@@ -326,7 +345,8 @@ pub fn chiamato() -> bool {
         [] if unsafe { GetStdHandle(STD_INPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && GetFileType(h) == FILE_TYPE_PIPE) } => {
             let v = da_stdin(Duration::from_millis(400));
             let Some(evento) = v["hook_event_name"].as_str() else { return false };
-            let _ = gancio("claude", if evento == "PermissionRequest" { "chiede" } else { "fine" }, &v);
+            // Queste non sanno aspettare: il gancio l'ha scritto una versione vecchia del notch
+            let _ = gancio("claude", if evento == "PermissionRequest" { "chiede" } else { "fine" }, &v, false);
             true
         }
         _ => false,
@@ -344,22 +364,34 @@ fn da_stdin(quanto: Duration) -> Value {
     rx.recv_timeout(quanto).unwrap_or(Value::Null)
 }
 
-fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
+fn gancio(agente: &str, dico: &str, v: &Value, resta: bool) -> Option<()> {
     let s = STRUMENTI.iter().find(|s| s.chiave == agente)?;
     let campo = |nomi: &[&str]| nomi.iter().find_map(|n| v[*n].as_str()).filter(|x| !x.is_empty()).map(String::from);
     let ambiente = |n: &str| std::env::var(n).ok().filter(|x| !x.is_empty());
     let sessione = campo(&["session_id", "sessionId"]).or_else(|| ambiente("GEMINI_SESSION_ID").filter(|_| agente == "gemini")).unwrap_or_default();
     let sotto = campo(&["agent_id"]).unwrap_or_default();
-    let p = cassetta()?.join(format!("{agente}-{:016x}.json", impronta(&format!("{sessione}|{sotto}"))));
+    let dir = cassetta()?;
+    let sua = format!("{agente}-{:016x}", impronta(&format!("{sessione}|{sotto}")));
     if dico != "chiede" {
-        return std::fs::remove_file(p).ok();
+        for (p, _) in leggi_cassetta(&dir).iter().filter(|(p, _)| p.file_stem().is_some_and(|n| n.to_string_lossy().starts_with(&sua))) {
+            let _ = std::fs::remove_file(p);
+        }
+        return Some(());
     }
+    let cfg = crate::monitors::config::load_config();
+    crate::lingua::imposta(cfg.lingua);
+    let chiede = Richiesta::dal_gancio(v).filter(|_| cfg.chiedono);
+    let resta = resta && agente == "claude" && cfg.rispondi && chiede.is_some();
+    let ospite = ambiente("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
     let proc = Processi::adesso();
     let antenati = proc.antenati(std::process::id());
-    // T3 Code usa gli stessi agenti, e le sue attese il notch le conosce già
+    // T3 Code usa gli stessi agenti, e le sue attese il notch le conosce già: da qui passa solo la risposta
+    let mut thread = None;
     if crate::t3::motore().is_some_and(|m| antenati.contains(&m)) {
-        return None;
+        thread = Some(ambiente("T3CODE_THREAD_ID").filter(|_| resta && cfg.t3 && ospite == "t3-code")?);
     }
+    // Se nessuno può vedere la domanda (`claude -p`) l'agente resterebbe fermo ad aspettare il gancio
+    let resta = resta && (thread.is_some() || matches!(ospite.as_str(), "cli" | "claude-vscode"));
     let pid = antenati.iter().copied().find(|p| proc.nome(*p).is_some_and(|n| !e_shell(n))).unwrap_or(0);
     let b = Biglietto {
         agente: agente.into(),
@@ -369,12 +401,49 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
         nato: nascita(pid).unwrap_or(0),
         inizio: adesso_ms(),
         chat: antenati.iter().filter_map(|p| proc.nome(*p)).any(|n| n == APP_CODEX).then(|| chat_codex(agente, &sessione)).flatten(),
+        thread,
+        ascolta: Some(std::process::id()).filter(|_| resta).and_then(|io| Some((io, nascita(io)?))),
+        chiede,
     };
-    std::fs::create_dir_all(p.parent()?).ok()?;
+    // Chi aspetta la risposta ha un biglietto per ogni richiesta: può farne due insieme
+    let p = dir.join(if resta { format!("{sua}-{:08x}.json", impronta(&v["tool_input"].to_string()) as u32) } else { format!("{sua}.json") });
+    std::fs::create_dir_all(&dir).ok()?;
     // Il suo numero nel nome: due agenti possono scrivere insieme
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(&b).ok()?).ok()?;
-    std::fs::rename(&tmp, &p).ok()
+    std::fs::rename(&tmp, &p).ok()?;
+    if resta {
+        let detto = attendi(&p, &b)?;
+        println!("{}", crate::richiesta::risposta(v, &detto)?);
+    }
+    Some(())
+}
+
+/// Dove il notch scrive la risposta a un biglietto.
+fn posto_risposta(p: &Path) -> PathBuf {
+    p.with_extension("risposta")
+}
+
+/// Aspetta il pulsante premuto sul notch. Se il biglietto sparisce hanno risposto altrove: non c'è niente da dire.
+fn attendi(p: &Path, b: &Biglietto) -> Option<String> {
+    let r = posto_risposta(p);
+    loop {
+        std::thread::sleep(Duration::from_millis(120));
+        let mio = std::fs::read(p).ok().and_then(|t| serde_json::from_slice::<Biglietto>(&t).ok()).is_some_and(|x| x == *b);
+        if !mio {
+            return None;
+        }
+        if let Ok(t) = std::fs::read_to_string(&r) {
+            let _ = std::fs::remove_file(p);
+            let _ = std::fs::remove_file(&r);
+            // Vale solo se è per questa richiesta e non per una di prima
+            return t.split_once(' ').filter(|(i, _)| *i == b.inizio.to_string()).map(|(_, d)| d.to_string());
+        }
+        if b.pid != 0 && nascita(b.pid) != Some(b.nato) {
+            let _ = std::fs::remove_file(p);
+            return None;
+        }
+    }
 }
 
 /// L'app di Codex, che si chiama come ChatGPT da quando sono una cosa sola.
@@ -571,13 +640,37 @@ pub fn avvia(data: SharedData) {
 /// Legge i biglietti, butta quelli a cui si è risposto e mostra gli altri.
 fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, davanti: fn(&Processi, u32) -> bool) {
     let biglietti = leggi_cassetta(dir);
-    if biglietti.is_empty() && ricordi.is_empty() {
+    let (in_t3, niente) = data.lock().map(|g| {
+        (g.t3.iter().filter(|l| l.aspetta && !e_di_qui(&l.thread)).map(|l| l.thread.clone()).collect::<Vec<_>>(), g.richieste.is_empty())
+    }).unwrap_or_default();
+    if biglietti.is_empty() && ricordi.is_empty() && niente {
         return;
     }
     let (proc, ora) = (Processi::adesso(), adesso_ms());
-    let mut lavori = Vec::new();
+    let (mut lavori, mut richieste) = (Vec::new(), Vec::new());
     for (p, b) in &biglietti {
         let f = filo(p, b);
+        let vivo = b.ascolta.is_some_and(|(p, n)| nascita(p) == Some(n));
+        if posto_risposta(p).exists() {
+            if vivo {
+                // La risposta è data: il gancio sta per portarla via
+                continue;
+            }
+            let _ = std::fs::remove_file(posto_risposta(p));
+        }
+        let ascolta = vivo.then(|| std::sync::Arc::from(f.as_str()));
+        let mut chiede = |thread: &str| if let Some(r) = &b.chiede {
+            richieste.push((std::sync::Arc::from(thread), std::sync::Arc::new(Richiesta { ascolta: ascolta.clone(), ..r.clone() })));
+        };
+        if let Some(t) = &b.thread {
+            // Che aspetta lo dice T3 Code: il biglietto serve solo per rispondere
+            if vivo && (in_t3.iter().any(|x| **x == **t) || ora.saturating_sub(b.inizio) < 5000) {
+                chiede(t);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+            continue;
+        }
         let nuovo = !ricordi.contains_key(&f);
         if finita(b, ricordi.entry(f.clone()).or_default(), &proc, ora) {
             // Nel frattempo può averne lasciato uno nuovo
@@ -589,12 +682,71 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
         let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), chi: nome(&b.agente).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
         // Chi ha quel terminale davanti lo vede già da sé
         if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !davanti(&proc, b.pid) {
-            annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f);
+            annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f.clone());
         }
+        chiede(&f);
         lavori.push(l);
     }
     ricordi.retain(|f, _| lavori.iter().any(|l| *l.thread == **f));
     crate::t3::pubblica(data, lavori, |t| e_di_qui(t) && !t.starts_with(ANTIGRAVITY));
+    let cambiate = data.lock().is_ok_and(|mut g| {
+        // Nel frattempo può essere stato premuto un pulsante
+        richieste.retain(|(_, r): &crate::t3::Chiesta| r.ascolta.as_ref().is_none_or(|a| !risposto(dir, a)));
+        let c = g.richieste != richieste;
+        g.richieste = richieste;
+        c
+    });
+    if cambiate {
+        crate::sveglia();
+    }
+}
+
+/// Da come si chiama l'attesa al suo biglietto, e a quando è cominciata.
+fn biglietto_di(dir: &Path, ascolta: &str) -> Option<(PathBuf, String)> {
+    let (nome, inizio) = ascolta.strip_prefix(PREFISSO)?.rsplit_once(':')?;
+    Some((dir.join(format!("{nome}.json")), inizio.into()))
+}
+
+fn risposto(dir: &Path, ascolta: &str) -> bool {
+    biglietto_di(dir, ascolta).is_some_and(|(p, _)| posto_risposta(&p).exists())
+}
+
+/// Le conversazioni di T3 Code a cui si è appena risposto: finché lui non lo scrive risulterebbero ancora ferme.
+static RISPOSTE: std::sync::Mutex<Vec<(std::sync::Arc<str>, Instant)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn appena_risposto(thread: &str) -> bool {
+    RISPOSTE.lock().is_ok_and(|mut r| {
+        r.retain(|x| x.1.elapsed() < Duration::from_millis(2500));
+        r.iter().any(|x| *x.0 == *thread)
+    })
+}
+
+/// Un pulsante premuto: la risposta va al gancio che la aspetta, e la riga può andare via.
+pub fn rispondi(thread: &str, ascolta: &str, detto: &str, data: &SharedData) {
+    if let Some(dir) = cassetta() {
+        rispondi_in(&dir, thread, ascolta, detto, data);
+    }
+    crate::sveglia();
+}
+
+fn rispondi_in(dir: &Path, thread: &str, ascolta: &str, detto: &str, data: &SharedData) -> Option<()> {
+    let (p, inizio) = biglietto_di(dir, ascolta)?;
+    let r = posto_risposta(&p);
+    let tmp = r.with_extension("risposta-tmp");
+    std::fs::write(&tmp, format!("{inizio} {detto}")).ok()?;
+    std::fs::rename(&tmp, &r).ok()?;
+    let mut g = data.lock().ok()?;
+    g.richieste.retain(|(_, r)| r.ascolta.as_deref() != Some(ascolta));
+    // La stessa conversazione può averne fatta un'altra: allora aspetta ancora
+    if !g.richieste.iter().any(|(t, _)| **t == *thread) {
+        if e_di_qui(thread) {
+            g.t3.retain(|l| *l.thread != *thread);
+        } else {
+            g.t3.iter_mut().filter(|l| *l.thread == *thread).for_each(|l| l.aspetta = false);
+            RISPOSTE.lock().ok()?.push((thread.into(), Instant::now()));
+        }
+    }
+    Some(())
 }
 
 // ── Antigravity ──────────────────────────────────────────────────────────────
@@ -925,7 +1077,7 @@ mod tests {
     /// Un clic non spegne la luce, se poi ci si accorge della risposta.
     #[test]
     fn il_clic_vale_solo_se_non_c_e_altro_modo() {
-        let b = |agente: &str, diario: Option<PathBuf>| Biglietto { agente: agente.into(), cartella: String::new(), diario, pid: 0, nato: 0, inizio: 0, chat: None };
+        let b = |agente: &str, diario: Option<PathBuf>| Biglietto { agente: agente.into(), cartella: String::new(), diario, pid: 0, nato: 0, inizio: 0, chat: None, ..Default::default() };
         let vero = std::env::current_exe().unwrap();
         assert!(si_capisce_da_se(&b("claude", Some(vero.clone()))) && si_capisce_da_se(&b("codex", Some(vero))));
         assert!(si_capisce_da_se(&b("opencode", None)) && si_capisce_da_se(&b("kilo", None)));
@@ -1067,16 +1219,70 @@ mod tests {
 
     #[test]
     fn il_titolo_dice_agente_e_cartella() {
-        let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0, chat: None };
+        let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0, chat: None, ..Default::default() };
         assert_eq!([titolo(&b(r"C:\lavori\sito\")), titolo(&b("/x/api")), titolo(&b(""))], ["Codex · sito", "Codex · api", "Codex"]);
         assert_eq!([in_breve("Codex · sito"), in_breve("Codex · a · b"), in_breve("Codex")], ["sito", "a · b", "Codex"]);
+    }
+
+    #[test]
+    fn dal_pulsante_al_gancio() {
+        let d = prova("risposta");
+        let io = std::process::id();
+        let mio = nascita(io).unwrap();
+        let chiede = Richiesta::nuova(crate::richiesta::Che::Comando, "npm test");
+        let lascia = |nome: &str, inizio: u64, thread: Option<&str>| {
+            let b = Biglietto { agente: "claude".into(), pid: io, nato: mio, inizio, thread: thread.map(String::from), ascolta: Some((io, mio)), chiede: Some(chiede.clone()), ..Default::default() };
+            let p = d.join(format!("{nome}.json"));
+            std::fs::write(&p, serde_json::to_string(&b).unwrap()).unwrap();
+            (p, b)
+        };
+        let (data, mut ricordi) = (SharedData::default(), HashMap::new());
+        let mut passa = || {
+            giro(&data, &d, &mut ricordi, |_, _| false);
+            let g = data.lock().unwrap();
+            (g.t3.iter().filter(|l| l.aspetta).count(), g.richieste.iter().map(|(t, r)| (t.to_string(), r.ascolta.clone())).collect::<Vec<_>>())
+        };
+        // Nel terminale: la riga e la richiesta, a cui si può rispondere
+        let ora = adesso_ms();
+        let (p, b) = lascia("claude-1", ora, None);
+        let filo1 = format!("cli:claude-1:{ora}");
+        assert_eq!(passa(), (1, vec![(filo1.clone(), Some(filo1.as_str().into()))]));
+        let gancio = std::thread::spawn({ let (p, b) = (p.clone(), b.clone()); move || attendi(&p, &b) });
+        rispondi_in(&d, &filo1, &filo1, "si", &data).unwrap();
+        assert_eq!(gancio.join().unwrap().as_deref(), Some("si"));
+        assert!(!p.exists() && !posto_risposta(&p).exists());
+        assert_eq!(passa(), (0, vec![]));
+        // Una risposta per la richiesta di prima non vale per quella dopo
+        let (p, b) = lascia("claude-1", ora + 1, None);
+        rispondi_in(&d, &filo1, &filo1, "si", &data).unwrap();
+        assert_eq!(attendi(&p, &b), None);
+        // Hanno risposto altrove: il biglietto sparisce e il gancio se ne va zitto
+        let (p, b) = lascia("claude-1", ora + 2, None);
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(attendi(&p, &b), None);
+        // In T3 Code la riga la mette lui. Due richieste insieme: risposto alla prima, aspetta ancora
+        data.lock().unwrap().t3 = vec![Lavoro { thread: "t".into(), titolo: "t".into(), chi: "Claude".into(), inizio: 0, aspetta: true }];
+        lascia("claude-2", ora - 9000, Some("t"));
+        lascia("claude-3", ora - 8000, Some("t"));
+        let (n, r) = passa();
+        assert_eq!((n, r.len()), (1, 2));
+        rispondi_in(&d, "t", r[0].1.as_deref().unwrap(), "no", &data).unwrap();
+        let (n, r) = passa();
+        assert_eq!((n, r.len(), appena_risposto("t")), (1, 1, false));
+        rispondi_in(&d, "t", r[0].1.as_deref().unwrap(), "no", &data).unwrap();
+        assert_eq!((passa(), appena_risposto("t")), ((0, vec![]), true));
+        // Risposto dentro T3 Code: il biglietto non serve più
+        std::fs::remove_file(d.join("claude-2.risposta")).unwrap();
+        assert_eq!(passa().1.len(), 0);
+        assert!(!d.join("claude-2.json").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn chi_si_chiude_non_aspetta_piu() {
         let proc = Processi::adesso();
         let io = std::process::id();
-        let mut b = Biglietto { agente: "claude".into(), cartella: String::new(), diario: None, pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms(), chat: None };
+        let mut b = Biglietto { agente: "claude".into(), cartella: String::new(), diario: None, pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms(), chat: None, ..Default::default() };
         assert!(!finita(&b, &mut Ricordo::default(), &proc, adesso_ms()));
         // Stesso numero, altro processo
         b.nato += 1;
@@ -1095,7 +1301,7 @@ mod tests {
         std::fs::write(&diario, "domanda\n").unwrap();
         let io = std::process::id();
         let lascia = |inizio| {
-            let b = Biglietto { agente: "claude".into(), cartella: r"C:\lavori\sito".into(), diario: Some(diario.clone()), pid: io, nato: nascita(io).unwrap(), inizio, chat: None };
+            let b = Biglietto { agente: "claude".into(), cartella: r"C:\lavori\sito".into(), diario: Some(diario.clone()), pid: io, nato: nascita(io).unwrap(), inizio, chat: None, ..Default::default() };
             std::fs::write(dir.join("claude-1.json"), serde_json::to_string(&b).unwrap()).unwrap();
         };
         let (data, mut ricordi) = (SharedData::default(), HashMap::new());

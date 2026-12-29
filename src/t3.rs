@@ -13,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 use crate::agenti::Uso;
 use crate::eventi::{annuncia, Tipo};
 use crate::lingua::{tf, tr};
+use crate::richiesta::Richiesta;
 use crate::monitors::notifications::{shm_token, Sqlite};
 use crate::state::{AppData, NotificationItem, SharedData};
 
@@ -26,6 +27,20 @@ pub struct Lavoro {
     /// Secondi dal 1970
     pub inizio: i64,
     pub aspetta: bool,
+}
+
+/// Una conversazione, e cosa sta chiedendo.
+pub type Chiesta = (Arc<str>, Arc<Richiesta>);
+
+/// Cosa chiede chi aspetta. Fra più richieste insieme vale quella che si vede in T3 Code, se si riconosce.
+pub fn chiede(d: &AppData, l: &Lavoro) -> Option<Arc<Richiesta>> {
+    if !d.config.chiedono || !l.aspetta {
+        return None;
+    }
+    let sua = d.chieste_t3.iter().find(|c| c.0 == l.thread).map(|c| &c.1);
+    let ascoltate = || d.richieste.iter().filter(|c| c.0 == l.thread).map(|c| &c.1);
+    let scelta = ascoltate().find(|r| sua.is_some_and(|s| r.stessa(s))).or(ascoltate().next()).or(sua)?;
+    Some(if d.config.rispondi || scelta.ascolta.is_none() { scelta.clone() } else { Arc::new(Richiesta { ascolta: None, ..(**scelta).clone() }) })
 }
 
 /// Le righe di T3 nell'elenco delle notifiche hanno un numero che le vere non possono avere.
@@ -51,6 +66,12 @@ const USATI: &str = "select ifnull(provider_instance_id, provider), \
     from orchestration_v2_projection_runs \
     where (completed_at is null and requested_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 day')) \
     or completed_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-600 seconds') group by 1, 2 order by 1, 2";
+
+/// Il testo delle richieste ancora aperte.
+const CHIESTE: &str = "select r.thread_id, ifnull(json_extract(t.payload_json,'$.requestKind'),''), \
+    ifnull(json_extract(t.payload_json,'$.prompt'),''), ifnull(json_extract(t.payload_json,'$.questions'),'') \
+    from orchestration_v2_projection_runtime_requests r join orchestration_v2_projection_turn_items t on t.node_id=r.node_id \
+    where r.status='pending' and t.type in ('approval_request','user_input_request') order by r.created_at";
 
 fn cartella() -> Option<PathBuf> {
     let d = PathBuf::from(std::env::var_os("USERPROFILE")?).join(".t3").join("userdata");
@@ -157,6 +178,9 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
     let ora = adesso();
     let detto = |l: &Lavoro| {
         let t = if l.aspetta { tr("Aspetta una tua risposta") } else { tr("Al lavoro") };
+        if let Some(r) = chiede(d, l) {
+            return format!("{} {}: {}", if l.chi.is_empty() { tr("L'agente") } else { &l.chi }, r.cosa(), r.in_breve());
+        }
         // Nel terminale il nome dell'agente è già nel titolo
         if l.chi.is_empty() || crate::attese::e_di_qui(&l.thread) { t.into() } else { format!("{} · {t}", l.chi) }
     };
@@ -229,6 +253,14 @@ fn leggi(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Riga>> {
             uso: Uso { istanza, modello, fine: None },
         })
     }).collect())
+}
+
+fn chieste(sql: &Sqlite, d: &std::path::Path) -> Vec<Chiesta> {
+    let righe = sql.interroga(&d.join("statev2.sqlite").to_string_lossy(), 1, CHIESTE).unwrap_or_default();
+    righe.into_iter().filter_map(|c| {
+        let [thread, tipo, testo, domande] = <[String; 4]>::try_from(c).ok()?;
+        Some((thread.into(), Arc::new(Richiesta::da_t3(&tipo, &testo, &domande)?)))
+    }).collect()
 }
 
 fn usati(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Uso>> {
@@ -335,6 +367,18 @@ pub fn avvia(data: SharedData) {
                         Novita::Errore(l) => annuncia(&data, Tipo::T3Errore, &*l.titolo, tr("Si è fermato per un errore"), apri(&l)),
                         Novita::Aspetta(l) => annuncia(&data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), &*l.thread),
                     }
+                }
+            }
+            let nuove = if righe.iter().any(|r| r.lavoro.aspetta) { chieste(&sql, &dir) } else { Vec::new() };
+            if let Ok(mut g) = data.lock() {
+                g.chieste_t3 = nuove;
+            }
+            // Risposto da qui, ma lui non l'ha ancora scritto. Una domanda nuova invece si vede subito
+            for r in &mut righe {
+                let di_prima = prima.as_ref().is_some_and(|p| p.values().any(|(l, d)| l.thread == r.lavoro.thread && *d == r.domanda));
+                if r.lavoro.aspetta && di_prima && crate::attese::appena_risposto(&r.lavoro.thread) {
+                    r.lavoro.aspetta = false;
+                    segno = 0;
                 }
             }
             let attive: Vec<Riga> = righe.into_iter().filter(|r| r.fine.is_none()).collect();
