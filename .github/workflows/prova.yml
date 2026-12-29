@@ -1,0 +1,31 @@
+name: Prova
+on: { push: { branches: ['claude/prova-windows'] } }
+permissions: { contents: write }
+jobs:
+  schermo:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --locked --profile veloce --features banco
+      - name: Photograph it on the desktop, and draw its pages
+        shell: powershell
+        run: |
+          New-Item -ItemType Directory foto, foto\pagine | Out-Null
+          try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { $_ }
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          function Foto($n) { $b=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); $g.CopyFromScreen(0,0,0,0,$i.Size); $i.Save("$pwd\foto\$n.png") }
+          $exe = "$pwd\target\veloce\liquid-notch.exe"
+          $p = Start-Process $exe -PassThru; Start-Sleep 12; Foto avvio
+          [Windows.Forms.Cursor]::Position = New-Object Drawing.Point 960,8; Start-Sleep 3; Foto sopra
+          "alive after 15 s: $(-not $p.HasExited)"; if ($p.HasExited) { exit 1 }; $p.Kill()
+          python -c "import sys; w,h=1232,600; open('bg.bgra','wb').write(b''.join(bytes((int(120+60*x/w),int(60+40*y/h),int(70+120*x/w),255)) for y in range(h) for x in range(w)))"
+          $env:SCALA='2'; $env:NOVITA='1'
+          $q = Start-Process $exe -ArgumentList '--banco','bg.bgra','foto\pagine' -PassThru; if (-not $q.WaitForExit(240000)) { $q.Kill(); 'pages: time ran out' }
+          Get-ChildItem foto -Recurse -File | ForEach-Object Name
+          exit 0
+      - if: always()
+        shell: bash
+        run: |
+          git config user.name github-actions; git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add -f foto; git commit -qm "Photographs"; git push -q origin HEAD:claude/prova-windows
