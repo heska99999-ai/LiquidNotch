@@ -28,7 +28,7 @@
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
 - **Games.** It gets out of the way in full screen and only drops down for alerts that matter. When you quit you get playtime and peak temperatures.
 - **AI agents.** If you use [T3 Code](https://github.com/pingdotgg/t3code), see which chats are working or waiting for you, and how much of your session and weekly limits is left. The pill shows every agent you're using right now, side by side, or just the one you star.
-- **It lights up when an agent needs you.** When an agent stops and waits for your OK, the edge of the notch glows and stays lit until you answer. Each waiting agent gets its own row under the pill, with its name and the chat: click one to land in that chat. Works with T3 Code and, in the terminal, with Claude Code, Codex, Gemini CLI, Copilot CLI, OpenCode, Kilo Code CLI and Qwen Code. You choose which ones to connect, see [below](#agents-in-the-terminal).
+- **It lights up when an agent needs you.** When an agent stops and waits for your OK, the edge of the notch glows and stays lit until you answer. Each waiting agent gets its own row under the pill, with its name and the chat: click one to land in that chat. Works with T3 Code, the Codex app and, in the terminal, with Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kilo Code CLI and Qwen Code. You choose which ones to connect, see [below](#agents-in-the-terminal).
 
 Real glass, too: it bends and blurs what is actually behind it, live.
 
@@ -67,12 +67,12 @@ Made for desktops first. On a laptop you also get battery level, charger alerts 
 
 ## Agents in the terminal
 
-In *Settings → Alerts → Agents in the terminal* there is a switch for each agent found on your PC. All of them start **off**. Turning one on adds a hook to that agent's own configuration, and turning it off takes it out again:
+In *Settings → Alerts → Agents in the terminal* there is a switch for each agent found on your PC. **Antigravity CLI** starts on: it writes in the terminal's title when it needs you, so the notch only reads that and changes nothing. All the others start **off**. Turning one on adds a hook to that agent's own configuration, and turning it off takes it out again:
 
 | Agent | Where |
 |---|---|
 | Claude Code, Gemini CLI, Qwen Code | `settings.json` in `.claude`, `.gemini` or `.qwen` |
-| Codex | `.codex\hooks.json`. Codex then asks you to approve it: type `/hooks` |
+| Codex | `.codex\hooks.json`. It covers the terminal and the Codex app. Codex then asks you to approve it: type `/hooks` |
 | Copilot CLI | `.copilot\hooks\liquidnotch.json` |
 | OpenCode, Kilo Code CLI | `plugin\liquidnotch.js` in `.config\opencode` or `.config\kilo` |
 
@@ -80,7 +80,7 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 
 - The hook only tells the notch that a question is open. It never answers for you.
 - Most agents don't say when you've answered, so the notch works it out from the session log. After you approve a command that runs for a while, the light can take about five seconds to go out.
-- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and turns that agent's light off. If several are waiting, clicking the bubble opens the rows again.
+- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and turns that agent's light off (Antigravity's stays until you answer). For the Codex app it opens that chat. If several are waiting, clicking the bubble opens the rows again.
 - Agents running inside WSL can't be connected.
 - Before you delete LiquidNotch, turn the switches off.
 
@@ -111,4 +111,4 @@ A heads-up if you read the code: names and comments are in Italian. Issues and p
 
 ## License
 
-[MIT](LICENSE). It includes the [Inter](https://github.com/rsms/inter) typeface (SIL OFL 1.1) and [Phosphor Icons](https://github.com/phosphor-icons/homepage) (MIT).
+[MIT](LICENSE). It includes the [Inter](https://github.com/rsms/inter) typeface (SIL OFL 1.1) and [Phosphor Icons](https://github.com/phosphor-icons/homepage) (MIT). Agent logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); names and logos belong to their owners.

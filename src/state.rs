@@ -87,6 +87,8 @@ pub struct AppConfig {
     pub prestazioni: Prestazioni,
     /// Il vetro mostra lo schermo che c'è dietro
     pub vetro_vivo: bool,
+    /// Avvisa quando Antigravity aspetta nel terminale
+    pub antigravity: bool,
     pub animazioni: bool,
 }
 
@@ -240,6 +242,7 @@ impl Default for AppConfig {
             avvisa: Avvisa::default(),
             prestazioni: Prestazioni::Fluida,
             vetro_vivo: true,
+            antigravity: true,
             animazioni: true,
         }
     }

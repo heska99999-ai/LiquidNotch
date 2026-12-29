@@ -3,7 +3,7 @@
 //! e il resto del notch va avanti.
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::CloseHandle;
@@ -68,8 +68,20 @@ pub fn programma() -> Option<&'static str> {
     .as_deref()
 }
 
-/// L'icona di chi ha quella conversazione e il disegno da usare se non c'è: gli agenti nel terminale hanno solo quello.
-pub fn figura(thread: &str) -> (String, &'static str) {
+/// Chi portava avanti ogni conversazione: serve per l'avviso di quelle finite, che nell'elenco non ci sono già più.
+static CHI: Mutex<Vec<(Arc<str>, Arc<str>)>> = Mutex::new(Vec::new());
+
+/// Il logo dell'agente che porta avanti quella conversazione, altrimenti l'icona di T3 Code. Poi il disegno da usare se non c'è.
+pub fn figura(d: &AppData, thread: &str) -> (String, &'static str) {
+    let chi = d.t3.iter().find(|l| *l.thread == *thread).map(|l| l.chi.clone())
+        .or_else(|| CHI.lock().ok()?.iter().find(|c| *c.0 == *thread).map(|c| c.1.clone()));
+    figura_di(chi.as_deref().unwrap_or_default(), thread)
+}
+
+pub fn figura_di(chi: &str, thread: &str) -> (String, &'static str) {
+    if let Some(l) = crate::loghi::di(chi) {
+        return (l.into(), "robot");
+    }
     if crate::attese::e_di_qui(thread) {
         return (String::new(), "terminal-window");
     }
@@ -150,7 +162,7 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
     };
     let mut v: Vec<NotificationItem> = in_attesa(d).chain(d.t3.iter().rev().filter(|l| !l.aspetta)).map(|l| NotificationItem {
         id: riga(&l.thread),
-        app_id: figura(&l.thread).0,
+        app_id: figura_di(&l.chi, &l.thread).0,
         app_name: if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
         app_accent_rgb: crate::theme::VIOLA,
         title: l.titolo.to_string(),
@@ -360,6 +372,16 @@ fn di_t3(thread: &str) -> bool {
 
 /// Sostituisce solo le conversazioni `mie`: le altre le scrive qualcun altro. Quelle di T3 Code stanno prima.
 pub fn pubblica(data: &SharedData, mut lavori: Vec<Lavoro>, mie: fn(&str) -> bool) {
+    if let Ok(mut c) = CHI.lock() {
+        for l in &lavori {
+            if !c.iter().any(|c| c.0 == l.thread && c.1 == l.chi) {
+                c.retain(|c| c.0 != l.thread);
+                c.push((l.thread.clone(), l.chi.clone()));
+            }
+        }
+        let troppi = c.len().saturating_sub(60);
+        c.drain(..troppi);
+    }
     let cambiato = data.lock().is_ok_and(|mut g| {
         lavori.extend(g.t3.iter().filter(|l| !mie(&l.thread)).cloned());
         lavori.sort_by_key(|l| crate::attese::e_di_qui(&l.thread));

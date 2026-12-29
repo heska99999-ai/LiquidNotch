@@ -713,7 +713,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "ev_aspetta_musica" => d.media.playing = true,
             "ev_aspetta_due" => {
                 d.t3.push(crate::t3::Lavoro { thread: "cli:codex-1:1".into(), titolo: "Codex · shop-api".into(), chi: "Codex".into(), inizio: 0, aspetta: true });
-                d.t3.push(crate::t3::Lavoro { chi: "Gemini".into(), ..lavoro("Write the release notes for the next version", 9, true) });
+                d.t3.push(crate::t3::Lavoro { chi: "Antigravity".into(), ..lavoro("Write the release notes for the next version", 9, true) });
             }
             "ev_aspetta_tanti" => {
                 d.media.playing = false;

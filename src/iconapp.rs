@@ -24,11 +24,14 @@ static ARCHIVIO: OnceLock<Archivio> = OnceLock::new();
 
 pub const DIM: u32 = LATO as u32;
 
-/// Chiave: AppUserModelID, "pid:1234" oppure "file:C:\\..." (con l'anteprima, se c'è). None = non ancora pronta.
+/// Chiave: AppUserModelID, "logo:claude", "pid:1234" oppure "file:C:\\..." (con l'anteprima, se c'è). None = non ancora pronta.
 pub fn chiedi(chiave: &str) -> Option<Icona> {
     if chiave.is_empty() {
         // Nessun programma: resta il disegno
         return Some(None);
+    }
+    if let Some(p) = crate::loghi::pixel(chiave) {
+        return Some(Some(Arc::new(p.to_vec())));
     }
     let a = ARCHIVIO.get_or_init(|| {
         let mappa: Mappa = Default::default();

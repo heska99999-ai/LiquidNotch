@@ -21,7 +21,7 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    AllowSetForegroundWindow, EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
 };
 
@@ -304,6 +304,9 @@ struct Biglietto {
     nato: u64,
     /// Millisecondi dal 1970
     inizio: u64,
+    /// Se non è in un terminale ma nell'app di Codex: il collegamento che apre proprio quella chat
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    chat: Option<String>,
 }
 
 fn cassetta() -> Option<PathBuf> {
@@ -365,12 +368,21 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
         pid,
         nato: nascita(pid).unwrap_or(0),
         inizio: adesso_ms(),
+        chat: antenati.iter().filter_map(|p| proc.nome(*p)).any(|n| n == APP_CODEX).then(|| chat_codex(agente, &sessione)).flatten(),
     };
     std::fs::create_dir_all(p.parent()?).ok()?;
     // Il suo numero nel nome: due agenti possono scrivere insieme
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(&b).ok()?).ok()?;
     std::fs::rename(&tmp, &p).ok()
+}
+
+/// L'app di Codex, che si chiama come ChatGPT da quando sono una cosa sola.
+const APP_CODEX: &str = "chatgpt.exe";
+
+fn chat_codex(agente: &str, sessione: &str) -> Option<String> {
+    let id = !sessione.is_empty() && sessione.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    (agente == "codex" && id).then(|| format!("codex://threads/{sessione}"))
 }
 
 /// Dove l'agente scrive quello che succede in quella sessione.
@@ -517,8 +529,8 @@ fn finita(b: &Biglietto, r: &mut Ricordo, proc: &Processi, ora_ms: u64) -> bool 
         return true;
     }
     let nuovi: Vec<u32> = proc.figli(b.pid).filter(|_| b.pid != 0).filter(|f| nascita(*f).is_some_and(|n| in_ms(n) > b.inizio + 1000)).collect();
-    // Questi dicono da soli quando si risponde
-    !matches!(b.agente.as_str(), "opencode" | "kilo") && r.riparte(&nuovi, Instant::now())
+    // Questi dicono da soli quando si risponde; nell'app di Codex il comando può essere di un'altra chat
+    !matches!(b.agente.as_str(), "opencode" | "kilo") && b.chat.is_none() && r.riparte(&nuovi, Instant::now())
 }
 
 fn filo(p: &Path, b: &Biglietto) -> String {
@@ -547,9 +559,11 @@ pub fn avvia(data: SharedData) {
         aggiorna_percorsi();
         let Some(dir) = cassetta() else { return };
         let mut ricordi = HashMap::new();
+        let mut antigravity = Antigravity::default();
         loop {
             std::thread::sleep(Duration::from_millis(900));
             giro(&data, &dir, &mut ricordi, davanti);
+            antigravity.giro(&data);
         }
     });
 }
@@ -580,7 +594,88 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
         lavori.push(l);
     }
     ricordi.retain(|f, _| lavori.iter().any(|l| *l.thread == **f));
-    crate::t3::pubblica(data, lavori, e_di_qui);
+    crate::t3::pubblica(data, lavori, |t| e_di_qui(t) && !t.starts_with(ANTIGRAVITY));
+}
+
+// ── Antigravity ──────────────────────────────────────────────────────────────
+
+/// Così cominciano le sue attese: dopo ci sono il processo, quando è nato e da quando aspetta.
+const ANTIGRAVITY: &str = "cli:agy-";
+
+/// Antigravity non sa avviare un programma quando chiede un permesso, ma lo scrive nel titolo del suo terminale.
+/// Basta leggerlo: nelle sue impostazioni non si tocca niente.
+#[derive(Default)]
+struct Antigravity {
+    giri: u32,
+    aperti: Vec<(u32, u64)>,
+    /// Processo, sua nascita, attesa
+    attese: Vec<(u32, u64, Lavoro)>,
+}
+
+pub fn ha_antigravity() -> bool {
+    variabile("USERPROFILE").is_some_and(|d| d.join(".gemini").join("antigravity-cli").is_dir())
+}
+
+/// "⚑ 1 needs you · Antigravity CLI · Sistema il menu": aspetta, e la conversazione è l'ultima parte.
+fn dal_titolo(t: &str) -> Option<String> {
+    let mut parti = t.strip_prefix('⚑')?.splitn(3, " · ");
+    let quanti = parti.next()?.trim();
+    if !quanti.ends_with("need you") && !quanti.ends_with("needs you") {
+        return None;
+    }
+    let conversazione = parti.nth(1).map(str::trim).filter(|c| !c.is_empty());
+    Some(conversazione.map_or("Antigravity".into(), |c| format!("Antigravity · {c}")))
+}
+
+impl Antigravity {
+    fn giro(&mut self, data: &SharedData) {
+        let acceso = data.lock().is_ok_and(|g| g.config.antigravity);
+        // Cercare i programmi aperti costa più che leggere un titolo: si fa ogni tanto
+        if self.giri % 4 == 0 {
+            self.aperti = if acceso && ha_antigravity() { aperti(&Processi::adesso()) } else { Vec::new() };
+        }
+        self.giri = self.giri.wrapping_add(1);
+        if self.aperti.is_empty() && self.attese.is_empty() {
+            return;
+        }
+        let visti = self.aperti.iter().filter(|(p, n)| nascita(*p) == Some(*n))
+            .filter_map(|&(p, n)| Some((p, n, dal_titolo(&schede::titolo_console(p)?)?))).collect();
+        for l in self.passa(visti, adesso_ms()) {
+            if !davanti(&Processi::adesso(), pid_di(&l.thread).unwrap_or(0)) {
+                annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), l.thread.to_string());
+            }
+        }
+        crate::t3::pubblica(data, self.attese.iter().map(|a| a.2.clone()).collect(), |t| t.starts_with(ANTIGRAVITY));
+    }
+
+    /// Da chi aspetta adesso alle attese: restituisce quelle appena cominciate.
+    fn passa(&mut self, visti: Vec<(u32, u64, String)>, ora: u64) -> Vec<Lavoro> {
+        self.attese.retain(|a| visti.iter().any(|v| (v.0, v.1) == (a.0, a.1)));
+        let mut nuove = Vec::new();
+        for (pid, nato, titolo) in visti {
+            match self.attese.iter_mut().find(|a| (a.0, a.1) == (pid, nato)) {
+                Some(a) => a.2.titolo = titolo.into(),
+                None => {
+                    let l = Lavoro { thread: format!("{ANTIGRAVITY}{pid}-{nato}:{ora}").into(), titolo: titolo.into(), chi: "Antigravity".into(), inizio: (ora / 1000) as i64, aspetta: true };
+                    nuove.push(l.clone());
+                    self.attese.push((pid, nato, l));
+                }
+            }
+        }
+        nuove
+    }
+}
+
+/// Gli Antigravity aperti in un terminale: non quelli usati da T3 Code, né gli aiutanti che uno si avvia da sé.
+fn aperti(proc: &Processi) -> Vec<(u32, u64)> {
+    let motore = crate::t3::motore();
+    proc.0.iter().filter(|(_, (_, n))| n == "agy.exe").filter(|(p, _)| {
+        !proc.antenati(**p).iter().any(|a| Some(*a) == motore || proc.nome(*a) == Some("agy.exe"))
+    }).filter_map(|(p, _)| Some((*p, nascita(*p)?))).collect()
+}
+
+fn pid_di(thread: &str) -> Option<u32> {
+    thread.strip_prefix(ANTIGRAVITY)?.split('-').next()?.parse().ok()
 }
 
 /// Si sta guardando proprio lui? Nel Terminale di Windows può essere aperta un'altra scheda.
@@ -596,6 +691,10 @@ pub fn e_di_qui(thread: &str) -> bool {
 
 /// Un clic sull'attesa: porta davanti il suo terminale. Vuol dire anche che la si è vista, quindi la luce si spegne.
 pub fn vai(thread: &str, data: &SharedData) {
+    // Di Antigravity si sa di sicuro quando ha avuto la risposta: fino ad allora la riga resta, come quelle di T3 Code
+    if let Some(pid) = pid_di(thread) {
+        return mostra(pid);
+    }
     let Some(dir) = cassetta() else { return };
     let trovato = leggi_cassetta(&dir).into_iter().find(|(p, b)| filo(p, b) == thread);
     if let Ok(mut g) = data.lock() {
@@ -604,13 +703,29 @@ pub fn vai(thread: &str, data: &SharedData) {
     crate::sveglia();
     let Some((p, b)) = trovato else { return };
     let _ = std::fs::remove_file(p);
-    let Some(h) = finestra_di(&Processi::adesso(), b.pid) else { return };
+    match b.chat.filter(|c| c.starts_with("codex://threads/")) {
+        Some(c) => {
+            if let Some(h) = finestra_di(&Processi::adesso(), b.pid) {
+                porta_davanti(h);
+            }
+            unsafe {
+                let _ = AllowSetForegroundWindow(u32::MAX);
+            }
+            crate::monitors::shell_open(&c);
+        }
+        None => mostra(b.pid),
+    }
+}
+
+/// Porta davanti il terminale di un agente, sulla sua scheda.
+fn mostra(pid: u32) {
+    let Some(h) = finestra_di(&Processi::adesso(), pid) else { return };
     porta_davanti(h);
     if schede::e_terminale(h) {
         // Per trovare la scheda può volerci un attimo: intanto la finestra c'è
         let questa = h.0 as isize;
         std::thread::spawn(move || {
-            if let Some(vera) = schede::scegli(b.pid).filter(|v| *v != questa) {
+            if let Some(vera) = schede::scegli(pid).filter(|v| *v != questa) {
                 porta_davanti(HWND(vera as *mut _));
             }
         });
@@ -798,6 +913,33 @@ fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn antigravity_dice_nel_titolo_quando_aspetta() {
+        assert_eq!(dal_titolo("⚑ 1 needs you · Antigravity CLI · Sistema · il menu").as_deref(), Some("Antigravity · Sistema · il menu"));
+        assert_eq!(dal_titolo("⚑ 3 need you · Antigravity CLI").as_deref(), Some("Antigravity"));
+        assert_eq!(dal_titolo("Antigravity CLI · Sistema il menu"), None);
+        assert_eq!(dal_titolo("⚑ altro · Antigravity CLI · x"), None);
+
+        let mut a = Antigravity::default();
+        let v = |p: u32, t: &str| (p, 7, t.to_string());
+        assert_eq!(a.passa(vec![v(1, "uno")], 5000).len(), 1);
+        assert!(a.passa(vec![v(1, "uno, col nome")], 6000).is_empty(), "è la stessa attesa");
+        assert_eq!(&*a.attese[0].2.titolo, "uno, col nome");
+        let n = a.passa(vec![v(1, "uno"), v(2, "due")], 7000);
+        assert_eq!((n.len(), pid_di(&n[0].thread)), (1, Some(2)));
+        assert!(a.passa(vec![v(2, "due")], 8000).is_empty() && a.attese.len() == 1);
+        assert_eq!(a.passa(vec![v(1, "uno"), v(2, "due")], 9000).len(), 1, "una domanda nuova");
+        assert_eq!(pid_di("cli:claude-12:5"), None);
+    }
+
+    #[test]
+    fn la_chat_dell_app_di_codex_si_apre_col_suo_numero() {
+        assert_eq!(chat_codex("codex", "019b-a1").as_deref(), Some("codex://threads/019b-a1"));
+        assert_eq!(chat_codex("codex", "a/../b"), None);
+        assert_eq!(chat_codex("codex", ""), None);
+        assert_eq!(chat_codex("claude", "019b-a1"), None);
+    }
+
     const EXE: &str = r"C:\Program Files\L'app\LiquidNotch.exe";
 
     fn strumento(chiave: &str) -> &'static Strumento {
@@ -906,7 +1048,7 @@ mod tests {
 
     #[test]
     fn il_titolo_dice_agente_e_cartella() {
-        let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0 };
+        let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0, chat: None };
         assert_eq!([titolo(&b(r"C:\lavori\sito\")), titolo(&b("/x/api")), titolo(&b(""))], ["Codex · sito", "Codex · api", "Codex"]);
         assert_eq!([in_breve("Codex · sito"), in_breve("Codex · a · b"), in_breve("Codex")], ["sito", "a · b", "Codex"]);
     }
@@ -915,7 +1057,7 @@ mod tests {
     fn chi_si_chiude_non_aspetta_piu() {
         let proc = Processi::adesso();
         let io = std::process::id();
-        let mut b = Biglietto { agente: "claude".into(), cartella: String::new(), diario: None, pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms() };
+        let mut b = Biglietto { agente: "claude".into(), cartella: String::new(), diario: None, pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms(), chat: None };
         assert!(!finita(&b, &mut Ricordo::default(), &proc, adesso_ms()));
         // Stesso numero, altro processo
         b.nato += 1;
@@ -934,7 +1076,7 @@ mod tests {
         std::fs::write(&diario, "domanda\n").unwrap();
         let io = std::process::id();
         let lascia = |inizio| {
-            let b = Biglietto { agente: "claude".into(), cartella: r"C:\lavori\sito".into(), diario: Some(diario.clone()), pid: io, nato: nascita(io).unwrap(), inizio };
+            let b = Biglietto { agente: "claude".into(), cartella: r"C:\lavori\sito".into(), diario: Some(diario.clone()), pid: io, nato: nascita(io).unwrap(), inizio, chat: None };
             std::fs::write(dir.join("claude-1.json"), serde_json::to_string(&b).unwrap()).unwrap();
         };
         let (data, mut ricordi) = (SharedData::default(), HashMap::new());

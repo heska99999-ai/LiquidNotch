@@ -134,6 +134,7 @@ struct Fatti {
     t3: bool,
     /// Gli agenti da terminale trovati su questo PC
     terminale: Vec<(u8, crate::attese::Stato)>,
+    antigravity: bool,
     occupata: bool,
     sicuro: bool,
     batteria: bool,
@@ -292,7 +293,9 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 ia.push(Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(qualcuno));
                 v.push(g("", ia));
             }
-            if !f.terminale.is_empty() {
+            if !f.terminale.is_empty() || f.antigravity {
+                let suo = f.antigravity.then(|| Riga::new("logo:antigravity", "Antigravity CLI", tr("Si capisce dal titolo del terminale: non tocca le sue impostazioni"),
+                    Interruttore(c.antigravity), Config(|c, _| c.antigravity = !c.antigravity)));
                 v.push(g(tr("Agenti nel terminale"), f.terminale.iter().map(|&(i, stato)| {
                     let s = &STRUMENTI[i as usize];
                     let spiega = match stato {
@@ -302,8 +305,8 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                         Stato::Acceso => tr("Collegato. Vale per le sessioni nuove"),
                         Stato::Spento => tr("Avvisa il notch quando aspetta il tuo sì"),
                     };
-                    Riga::new("terminal-window", s.nome, spiega, Interruttore(stato == Stato::Acceso), Fai::Collega(i)).se(stato != Stato::Illeggibile)
-                }).collect()));
+                    Riga::new(crate::loghi::di(s.nome).unwrap_or("terminal-window"), s.nome, spiega, Interruttore(stato == Stato::Acceso), Fai::Collega(i)).se(stato != Stato::Illeggibile)
+                }).chain(suo).collect()));
             }
             v
         }
@@ -485,6 +488,7 @@ impl Fin {
         }
         n.t3 = crate::t3::programma().is_some();
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
+        n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
         n.occupata = scorciatoia::OCCUPATA.load(Ordering::Relaxed);
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
@@ -560,8 +564,26 @@ impl Fin {
         }
     }
 
+    fn logo(&self, px: &[u8], x: f32, y: f32, lato: f32, alfa: f32) {
+        let n = crate::iconapp::DIM;
+        let p = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        unsafe {
+            if let Ok(b) = self.rt().CreateBitmap(D2D_SIZE_U { width: n, height: n }, Some(px.as_ptr() as *const _), n * 4, &p) {
+                let q = r(x - lato * 0.5, y - lato * 0.5, lato, lato);
+                self.rt().DrawBitmap(&b, Some(&q), alfa, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+        }
+    }
+
     fn icona(&self, nome: &str, x: f32, y: f32, corpo: f32, c: D2D1_COLOR_F) {
         use crate::icone::Modo;
+        if let Some(px) = crate::loghi::pixel(nome) {
+            return self.logo(px, x, y, corpo * 1.1, c.a);
+        }
         let Some((velo, tratto, modo)) = crate::icone::glifo(nome) else { return };
         let q = r(x - 40.0, y - 40.0, 80.0, 80.0);
         let mut b = [0u8; 4];
@@ -1228,9 +1250,10 @@ fn cartella() -> Option<std::path::PathBuf> {
 fn scrivi_licenze() -> Option<std::path::PathBuf> {
     let p = cartella()?.join("licenses.txt");
     let s = format!(
-        "Inter\r\n\r\n{}\r\n\r\n----------\r\n\r\nPhosphor Icons\r\n\r\n{}",
+        "Inter\r\n\r\n{}\r\n\r\n----------\r\n\r\nPhosphor Icons\r\n\r\n{}\r\n\r\n----------\r\n\r\n{}",
         include_str!("../risorse/Inter-LICENZA.txt"),
-        include_str!("../risorse/Phosphor-LICENZA.txt")
+        include_str!("../risorse/Phosphor-LICENZA.txt"),
+        include_str!("../risorse/Loghi-LICENZA.txt")
     );
     std::fs::write(&p, s).ok()?;
     Some(p)
@@ -1403,11 +1426,11 @@ mod tests {
     fn ogni_riga_fa_qualcosa() {
         let base = AppConfig { t3: true, ..Default::default() };
         let agente = crate::agenti::Agente { nome: "Claude".into(), gruppo: String::new(), istanza: String::new(), letto: 0, limiti: vec![] };
-        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, batteria: true, terminale: (0..STRUMENTI.len() as u8).map(|i| (i, Stato::Acceso)).collect(), ..Default::default() };
+        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, batteria: true, terminale: (0..STRUMENTI.len() as u8).map(|i| (i, Stato::Acceso)).collect(), antigravity: true, ..Default::default() };
         let mut viste = 0;
         for sez in 0..SEZIONI {
             for riga in pagina(sez, &f).into_iter().flat_map(|g| g.righe) {
-                assert!(crate::icone::glifo(riga.icona).is_some(), "{}", riga.icona);
+                assert!(crate::icone::glifo(riga.icona).is_some() || crate::loghi::pixel(riga.icona).is_some(), "{}", riga.icona);
                 let Fai::Config(cambia) = riga.fai else { continue };
                 viste += 1;
                 let mut c = base.clone();

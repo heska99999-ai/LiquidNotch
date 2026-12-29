@@ -231,6 +231,7 @@ const TESTI: &[(&str, &str)] = &[
     ("Avvio con Windows", "Start with Windows"),
     ("Attività dal vivo", "Live activities"),
     ("Riepilogo partite", "Game recap"),
+    ("Si capisce dal titolo del terminale: non tocca le sue impostazioni", "Read from the terminal's title, its settings stay untouched"),
     ("Risparmio", "Power saver"),
     ("Tutte le impostazioni", "All settings"),
     // Menu

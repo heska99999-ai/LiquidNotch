@@ -141,7 +141,7 @@ mod tests {
             for (i, riga) in testo.lines().enumerate() {
                 for pezzo in riga.split("icona(\"").skip(1).chain(riga.split("Riga::new(\"").skip(1)) {
                     let nome = pezzo.split('"').next().unwrap();
-                    assert!(super::glifo(nome).is_some(), "{f}:{}: {nome}", i + 1);
+                    assert!(super::glifo(nome).is_some() || crate::loghi::pixel(nome).is_some(), "{f}:{}: {nome}", i + 1);
                 }
             }
         }

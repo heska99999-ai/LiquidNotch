@@ -18,6 +18,7 @@ mod gpu;
 mod icone;
 mod iconapp;
 mod lingua;
+mod loghi;
 mod luogo;
 mod monitors;
 mod notturna;
@@ -1529,7 +1530,7 @@ unsafe fn wnd_proc_inner(
                                     let _ = ui.cmd_tx.send(BackendCommand::QuickTaskManager);
                                 }
                                 HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Avviso | HitId::Ultimo => {}
-                                HitId::Attesa0 | HitId::Attesa1 | HitId::Attesa2 | HitId::AttesaAltri => {}
+                                HitId::Attesa0 | HitId::Attesa1 | HitId::Attesa2 | HitId::Attesa3 | HitId::AttesaAltri => {}
                                 // Già gestite sopra
                                 HitId::NotifCard0 | HitId::NotifCard1 | HitId::NotifCard2 | HitId::NotifCard3 | HitId::NotifCard4 => {}
                                 HitId::NotifDismiss0 | HitId::NotifDismiss1 | HitId::NotifDismiss2 | HitId::NotifDismiss3 | HitId::NotifDismiss4 => {}

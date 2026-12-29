@@ -2,7 +2,7 @@
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1GeometrySink;
 
-use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RIGA_ATTESA, RIGHE_ATTESA, RITAGLI};
+use crate::animation::{minuti, righe_attesa, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RIGA_ATTESA, RITAGLI};
 use crate::appunti::Cosa;
 use crate::caratteri::Lato::{self, *};
 use crate::eventi::Tipo;
@@ -364,8 +364,12 @@ impl Renderer {
                     self.arco(x, y, raggio - 4.0, 1.0, 2.4, col(c, 0.22));
                     self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(c, 1.0)));
                 }
+                if aspetta {
+                    // Sull'ambra un logo arancione non si leggerebbe
+                    self.cerchio(x, y, raggio - 5.0, inchiostro(0.62));
+                }
                 let l = raggio * 0.98;
-                let (chiave, segno) = crate::t3::principale(d).map(|l| crate::t3::figura(&l.thread)).unwrap_or_default();
+                let (chiave, segno) = crate::t3::principale(d).map(|l| crate::t3::figura(d, &l.thread)).unwrap_or_default();
                 self.icona_app(&chiave, r(x - l * 0.5, y - l * 0.5, l, l), c, segno);
                 let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
                 let quanti = if aspetta { crate::t3::in_attesa(d).count() } else { d.t3.len() };
@@ -517,7 +521,7 @@ impl Renderer {
         let alta = RIGA_ATTESA;
         // Mentre il vetro si apre o si chiude, una riga si vede solo quando c'è già dentro
         let dentro = |y: f32| ((basso - y - alta + 14.0) / 10.0).clamp(0.0, 1.0);
-        for (i, a) in m.attese.iter().take(RIGHE_ATTESA).enumerate() {
+        for (i, a) in m.attese.iter().take(righe_attesa(m.attese.len())).enumerate() {
             let (l, id) = (&a.lavoro, HitId::ATTESA[i]);
             let y = alto + a.y.pos;
             let cy = y + alta * 0.5 - 1.5;
@@ -530,7 +534,7 @@ impl Renderer {
             self.pieno(r(sx + 17.0, y, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
             let (lato, ix) = (21.0, sx + 28.0);
             self.attorno(ix, cy, balzo(t - 0.10).max(0.01), 0.0, || {
-                let (chiave, segno) = crate::t3::figura(&l.thread);
+                let (chiave, segno) = crate::t3::figura_di(&l.chi, &l.thread);
                 self.icona_app(&chiave, r(ix - lato * 0.5, cy - lato * 0.5, lato, lato), VIOLA, segno);
             });
             let e = entra(t - 0.14);
@@ -544,12 +548,13 @@ impl Renderer {
             self.testo(&dopo, D2D_RECT_F { left: fine - w - 4.0, top: cy - 12.0, right: fine, bottom: cy + 12.0 }, 12.0, S, Dx, col(ARANCIO, 0.88 + 0.12 * hov));
             self.icona("caret-right!", dx - 21.0, cy, 11.0, col(ARANCIO, hov));
         }
-        if m.attese.len() > RIGHE_ATTESA {
-            let y = alto + alta * RIGHE_ATTESA as f32;
+        let in_vista = righe_attesa(m.attese.len());
+        if m.attese.len() > in_vista {
+            let y = alto + alta * in_vista as f32;
             self.zona(ok, r(sx, y, dx - sx, alta), HitId::AttesaAltri);
             self.alfa = tutto * dentro(y);
             self.pieno(r(sx + 17.0, y, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
-            let t = tf("Altri {} aspettano te", &[&(m.attese.len() - RIGHE_ATTESA)]);
+            let t = tf("Altri {} aspettano te", &[&(m.attese.len() - in_vista)]);
             self.testo(&t, r(sx + 18.0, y, dx - sx - 36.0, alta - 3.0), 12.0, S, Centro, col(ARANCIO, 0.88 + 0.12 * m.hover[HitId::AttesaAltri as usize]));
         }
         self.alfa = tutto;
@@ -636,7 +641,7 @@ impl Renderer {
             Tipo::T3Finito | Tipo::T3Errore | Tipo::T3Aspetta => {
                 let l = 36.0;
                 self.attorno(ix, cy, salto.max(0.01), 0.0, || {
-                    let (chiave, segno) = crate::t3::figura(&ev.apri);
+                    let (chiave, segno) = crate::t3::figura(d, &ev.apri);
                     self.icona_app(&chiave, r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, segno);
                 });
                 let k = balzo(t - 0.34);
@@ -1445,8 +1450,13 @@ impl Renderer {
             self.zona(ok, q, id);
             if basse {
                 let intero = a.chiave();
-                let nome = if self.car.larghezza(&intero, 12.5, S) < w - 44.0 || a.gruppo.is_empty() { &intero } else { &a.gruppo };
-                self.testo(nome, r(q.left + 14.0, q.top + 8.0, w - 42.0, 18.0), 12.5, S, Sx, bianco(T1));
+                let nome = if self.car.larghezza(&intero, 12.5, S) < w - 63.0 || a.gruppo.is_empty() { &intero } else { &a.gruppo };
+                let logo = crate::loghi::di(&a.nome);
+                if let Some(l) = logo {
+                    self.icona_app(l, r(q.left + 12.0, q.top + 8.5, 17.0, 17.0), VIOLA, "robot");
+                }
+                let nx = if logo.is_some() { 33.0 } else { 14.0 };
+                self.testo(nome, r(q.left + nx, q.top + 8.0, w - nx - 28.0, 18.0), 12.5, S, Sx, bianco(T1));
                 for (k, l) in a.limiti.iter().enumerate() {
                     let (v, ry) = (l.quota(rimasta), q.top + 30.0 + 21.0 * k as f32);
                     self.testo(&l.nome(), r(q.left + 14.0, ry, 58.0, 16.0), 10.5, M, Sx, bianco(T2));
@@ -1459,7 +1469,10 @@ impl Renderer {
                 }
                 continue;
             }
-            self.icona("robot", q.left + 23.0, q.top + 21.0, 17.0, bianco(0.92));
+            match crate::loghi::di(&a.nome) {
+                Some(l) => self.icona_app(l, r(q.left + 12.0, q.top + 10.0, 22.0, 22.0), VIOLA, "robot"),
+                None => self.icona("robot", q.left + 23.0, q.top + 21.0, 17.0, bianco(0.92)),
+            }
             self.testo(&a.nome, r(q.left + 38.0, q.top + 10.0, w - 68.0, 22.0), 13.5, S, Sx, bianco(T1));
             // Di quali modelli è la quota
             self.testo(&a.gruppo, r(q.left + 38.0, q.top + 28.0, w - 50.0, 16.0), 11.0, M, Sx, bianco(T2));

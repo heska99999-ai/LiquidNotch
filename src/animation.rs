@@ -12,7 +12,12 @@ use crate::theme::{
 /// Le righe che si aprono sotto la pillola: una per ogni agente che aspetta.
 pub const RIGA_ATTESA: f32 = 34.0;
 /// Oltre queste, un'ultima riga dice quanti altri.
-pub const RIGHE_ATTESA: usize = 3;
+const RIGHE_ATTESA: usize = 4;
+
+/// Quante righe hanno il loro agente. Se non ci stanno tutti, l'ultimo posto dice quanti altri sono.
+pub fn righe_attesa(n: usize) -> usize {
+    if n > RIGHE_ATTESA { RIGHE_ATTESA - 1 } else { n }
+}
 
 /// Per quanti secondi respira la luce di chi aspetta.
 const RESPIRO: f32 = 30.0;
@@ -117,6 +122,7 @@ pub enum HitId {
     Attesa0,
     Attesa1,
     Attesa2,
+    Attesa3,
     AttesaAltri,
     // Ripiano dei file: cinque posti in vista
     TabFile,
@@ -215,7 +221,7 @@ impl HitId {
     pub const NOTIFICA_VIA: [HitId; SLOT] = [HitId::NotifDismiss0, HitId::NotifDismiss1, HitId::NotifDismiss2, HitId::NotifDismiss3, HitId::NotifDismiss4];
     pub const RITAGLIO: [HitId; RITAGLI] = [HitId::Rit0, HitId::Rit1, HitId::Rit2, HitId::Rit3];
     pub const RITAGLIO_VIA: [HitId; RITAGLI] = [HitId::RitVia0, HitId::RitVia1, HitId::RitVia2, HitId::RitVia3];
-    pub const ATTESA: [HitId; RIGHE_ATTESA] = [HitId::Attesa0, HitId::Attesa1, HitId::Attesa2];
+    pub const ATTESA: [HitId; RIGHE_ATTESA] = [HitId::Attesa0, HitId::Attesa1, HitId::Attesa2, HitId::Attesa3];
     pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
     pub const PROC_VIA: [HitId; 4] = [HitId::ProcVia0, HitId::ProcVia1, HitId::ProcVia2, HitId::ProcVia3];
 }
@@ -661,7 +667,7 @@ impl MotionState {
             match self.attese.iter_mut().find(|a| a.lavoro.thread == l.thread) {
                 Some(a) => a.lavoro = l.clone(),
                 None => {
-                    let y = self.attese.len().min(RIGHE_ATTESA) as f32 * RIGA_ATTESA;
+                    let y = righe_attesa(self.attese.len()) as f32 * RIGA_ATTESA;
                     self.attese.push(Attesa { lavoro: l.clone(), eta: 0.0, y: Spring::molla(y, 0.34, 0.9).with_precision(0.05, 0.3) });
                 }
             }
@@ -673,11 +679,11 @@ impl MotionState {
 
     /// Quanto sono larghe e alte le righe tutte insieme.
     fn misura_attese(&self) -> (f32, f32) {
-        let lunga = self.attese.iter().take(RIGHE_ATTESA).map(|a| {
+        let lunga = self.attese.iter().take(righe_attesa(self.attese.len())).map(|a| {
             let (t, c) = (crate::t3::in_riga(&a.lavoro).chars().count(), a.lavoro.chi.chars().count());
             150.0 + (t + c) as f32 * 7.4
         }).fold(0.0, f32::max);
-        let n = self.attese.len().min(RIGHE_ATTESA) + (self.attese.len() > RIGHE_ATTESA) as usize;
+        let n = self.attese.len().min(RIGHE_ATTESA);
         (lunga.clamp(236.0, 440.0), n as f32 * RIGA_ATTESA)
     }
 
