@@ -11,9 +11,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(ROOT, "target", "veloce", "liquid-notch.exe")
-OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "docs")
 FPS, W, H, CW, CH = 60, 1600, 900, 1232, 600
-SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 41.0
 X0 = (W - CW) // 2
 CAPTIONS = [
     (0.3, 2.3, "LiquidNotch", "A liquid glass notch for Windows 11"),
@@ -103,6 +101,8 @@ def wallpaper(t):
 
 
 def main():
+    SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 41.0
+    OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "docs")
     os.makedirs(OUT, exist_ok=True)
     mp4 = os.path.join(OUT, "demo.mp4")
     app = subprocess.Popen([EXE, "--banco", os.path.join(OUT, "-"), OUT], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -131,7 +131,7 @@ def main():
     arrow, ax, ay = pointer()
     for i in range(n):
         frame = queue.get()
-        x, y, alpha, _ = np.frombuffer(app.stdout.read(16), np.float32)
+        x, y, alpha, _, _ = np.frombuffer(app.stdout.read(20), np.float32)
         over(frame, np.frombuffer(app.stdout.read(CW * CH * 4), np.uint8).reshape(CH, CW, 4), X0, 0)
         t = i / FPS
         for a, b, img in texts:
@@ -149,4 +149,5 @@ def main():
                     "-q:v", "40", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
 
 
-main()
+if __name__ == "__main__":
+    main()
