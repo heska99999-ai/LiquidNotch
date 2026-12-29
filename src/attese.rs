@@ -38,6 +38,9 @@ use crate::t3::Lavoro;
 /// Così cominciano i numeri delle conversazioni che vengono da qui, per distinguerle da quelle di T3 Code.
 const PREFISSO: &str = "cli:";
 const OPZIONE: &str = "--agente";
+/// Come "chiede", ma l'agente ascolta la risposta. Ha un nome suo perché le sessioni aperte prima di un aggiornamento
+/// tengono il gancio di allora: quello non lo ascolta nessuno, e un pulsante non farebbe niente.
+const ASPETTA: &str = "aspetta";
 
 // ── Chi si può collegare ─────────────────────────────────────────────────────
 
@@ -74,7 +77,7 @@ pub struct Strumento {
 pub const STRUMENTI: [Strumento; 7] = [
     Strumento {
         chiave: "claude", nome: "Claude Code", variabile: "CLAUDE_CONFIG_DIR", cartella: ".claude", file: "settings.json",
-        modo: Modo::Voci(Forma::Diretta, &[("PermissionRequest", None, "chiede"), ("UserPromptSubmit", None, "fine"), ("Stop", None, "fine")]),
+        modo: Modo::Voci(Forma::Diretta, &[("PermissionRequest", None, ASPETTA), ("UserPromptSubmit", None, "fine"), ("Stop", None, "fine")]),
     },
     Strumento {
         chiave: "codex", nome: "Codex", variabile: "CODEX_HOME", cartella: ".codex", file: "hooks.json",
@@ -232,7 +235,7 @@ fn gancio_per(forma: Forma, chiave: &str, exe: &str, dico: &str) -> Value {
             let mut g = json!({ "type": "command", "command": exe.replace('\\', "/"), "args": [OPZIONE, chiave, dico] });
             match (chiave, dico) {
                 // Questo può restare in attesa della risposta: Claude Code intanto mostra la domanda lo stesso
-                ("claude", "chiede") => g["timeout"] = json!(PAZIENZA),
+                ("claude", ASPETTA) => g["timeout"] = json!(PAZIENZA),
                 ("claude", _) => g["async"] = json!(true),
                 _ => {}
             }
@@ -337,7 +340,7 @@ pub fn chiamato() -> bool {
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         [OPZIONE, agente, dico] => {
-            let _ = gancio(agente, dico, &da_stdin(Duration::from_millis(1500)), true);
+            let _ = gancio(agente, dico, &da_stdin(Duration::from_millis(1500)));
             true
         }
         [OPZIONE, ..] => true,
@@ -345,8 +348,7 @@ pub fn chiamato() -> bool {
         [] if unsafe { GetStdHandle(STD_INPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && GetFileType(h) == FILE_TYPE_PIPE) } => {
             let v = da_stdin(Duration::from_millis(400));
             let Some(evento) = v["hook_event_name"].as_str() else { return false };
-            // Queste non sanno aspettare: il gancio l'ha scritto una versione vecchia del notch
-            let _ = gancio("claude", if evento == "PermissionRequest" { "chiede" } else { "fine" }, &v, false);
+            let _ = gancio("claude", if evento == "PermissionRequest" { "chiede" } else { "fine" }, &v);
             true
         }
         _ => false,
@@ -364,7 +366,7 @@ fn da_stdin(quanto: Duration) -> Value {
     rx.recv_timeout(quanto).unwrap_or(Value::Null)
 }
 
-fn gancio(agente: &str, dico: &str, v: &Value, resta: bool) -> Option<()> {
+fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
     let s = STRUMENTI.iter().find(|s| s.chiave == agente)?;
     let campo = |nomi: &[&str]| nomi.iter().find_map(|n| v[*n].as_str()).filter(|x| !x.is_empty()).map(String::from);
     let ambiente = |n: &str| std::env::var(n).ok().filter(|x| !x.is_empty());
@@ -372,7 +374,7 @@ fn gancio(agente: &str, dico: &str, v: &Value, resta: bool) -> Option<()> {
     let sotto = campo(&["agent_id"]).unwrap_or_default();
     let dir = cassetta()?;
     let sua = format!("{agente}-{:016x}", impronta(&format!("{sessione}|{sotto}")));
-    if dico != "chiede" {
+    if dico != "chiede" && dico != ASPETTA {
         for (p, _) in leggi_cassetta(&dir).iter().filter(|(p, _)| p.file_stem().is_some_and(|n| n.to_string_lossy().starts_with(&sua))) {
             let _ = std::fs::remove_file(p);
         }
@@ -381,7 +383,7 @@ fn gancio(agente: &str, dico: &str, v: &Value, resta: bool) -> Option<()> {
     let cfg = crate::monitors::config::load_config();
     crate::lingua::imposta(cfg.lingua);
     let chiede = Richiesta::dal_gancio(v).filter(|_| cfg.chiedono);
-    let resta = resta && agente == "claude" && cfg.rispondi && chiede.is_some();
+    let resta = dico == ASPETTA && agente == "claude" && cfg.rispondi && chiede.is_some();
     let ospite = ambiente("CLAUDE_CODE_ENTRYPOINT").unwrap_or_default();
     let proc = Processi::adesso();
     let antenati = proc.antenati(std::process::id());
@@ -408,6 +410,11 @@ fn gancio(agente: &str, dico: &str, v: &Value, resta: bool) -> Option<()> {
     // Chi aspetta la risposta ha un biglietto per ogni richiesta: può farne due insieme
     let p = dir.join(if resta { format!("{sua}-{:08x}.json", impronta(&v["tool_input"].to_string()) as u32) } else { format!("{sua}.json") });
     std::fs::create_dir_all(&dir).ok()?;
+    // Lo stesso gancio può essere scritto due volte, per tutti e per un progetto: ascolta il primo
+    let gia = std::fs::read(&p).ok().and_then(|t| serde_json::from_slice::<Biglietto>(&t).ok()).and_then(|x| x.ascolta);
+    if gia.is_some_and(|(p, n)| nascita(p) == Some(n)) {
+        return None;
+    }
     // Il suo numero nel nome: due agenti possono scrivere insieme
     let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_string(&b).ok()?).ok()?;

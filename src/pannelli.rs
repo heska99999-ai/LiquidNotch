@@ -572,7 +572,7 @@ impl Renderer {
         for (i, t) in s.righe.iter().enumerate() {
             let ry = y + BORDO + i as f32 * RIGA;
             self.alfa = base * dentro(ry + RIGA);
-            let (corpo, peso, c) = if domanda { (13.0, M, bianco(T1)) } else { (11.5, FISSO, bianco(if i == 0 || q.che != Che::File { 0.94 } else { 0.66 })) };
+            let (corpo, peso, c) = if domanda { (13.0, M, bianco(T1)) } else { (11.5, FISSO, bianco(if q.che == Che::File && i > 0 && i + 1 == s.righe.len() { 0.66 } else { 0.94 })) };
             self.testo(t, D2D_RECT_F { left: x0 + if domanda { 4.0 } else { 11.0 }, top: ry, right: x1, bottom: ry + RIGA }, corpo, peso, Sx, c);
         }
         if s.modo == Modo::Guarda {

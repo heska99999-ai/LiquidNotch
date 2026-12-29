@@ -115,3 +115,45 @@ fn quello_che_non_si_capisce_non_fa_danni() {
     }
     let _ = std::fs::remove_dir_all(&casa);
 }
+
+/// Il gancio di Claude Code che ascolta: riporta quello che si preme sul notch, e non ferma chi non ha una finestra.
+#[test]
+fn la_risposta_arriva_all_agente() {
+    let (casa, exe) = programma("risposta");
+    let detto = r#"{"session_id":"s-1","cwd":"C:\\x","hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"npm test"}}"#;
+    let avvia = |dico: &str, ospite: &str| {
+        let mut c = Command::new(&exe);
+        c.args(["--agente", "claude", dico]).env("LOCALAPPDATA", &casa).env("USERPROFILE", &casa).env("CLAUDE_CODE_ENTRYPOINT", ospite).env_remove("T3CODE_THREAD_ID");
+        let mut f = c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        f.stdin.take().unwrap().write_all(detto.as_bytes()).unwrap();
+        f
+    };
+    let aspetta = |f: &dyn Fn() -> bool| (0..100).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(50)); false });
+    let attese = casa.join("LiquidNotch").join("attese");
+    for (premuto, arriva) in [("si", "\"behavior\":\"allow\""), ("no", "\"behavior\":\"deny\"")] {
+        let f = avvia("aspetta", "cli");
+        assert!(aspetta(&|| !biglietti(&casa).is_empty()));
+        let b = &biglietti(&casa)[0];
+        assert!(b["ascolta"].is_array() && b["chiede"]["testo"] == "npm test", "{b}");
+        let p = std::fs::read_dir(&attese).unwrap().flatten().map(|f| f.path()).find(|p| p.extension().is_some_and(|e| e == "json")).unwrap();
+        std::fs::write(p.with_extension("risposta"), format!("{} {premuto}", b["inizio"])).unwrap();
+        let o = f.wait_with_output().unwrap();
+        assert!(String::from_utf8_lossy(&o.stdout).contains(arriva), "{o:?}");
+        assert_eq!(std::fs::read_dir(&attese).unwrap().count(), 0);
+    }
+    // Il gancio di una sessione aperta prima, e `claude -p`: si vede cosa chiede ma non si aspetta nessuno
+    for (dico, ospite) in [("chiede", "cli"), ("aspetta", "sdk-cli"), ("aspetta", "")] {
+        let o = avvia(dico, ospite).wait_with_output().unwrap();
+        assert!(o.status.success() && o.stdout.is_empty(), "{o:?}");
+        let b = biglietti(&casa);
+        assert!(b.len() == 1 && b[0]["ascolta"].is_null() && b[0]["chiede"]["testo"] == "npm test", "{b:?}");
+        avvia("fine", ospite).wait_with_output().unwrap();
+        assert!(biglietti(&casa).is_empty());
+    }
+    // Hanno risposto nel terminale e il biglietto non c'è più
+    let f = avvia("aspetta", "cli");
+    assert!(aspetta(&|| !biglietti(&casa).is_empty()));
+    avvia("fine", "cli").wait_with_output().unwrap();
+    assert!(f.wait_with_output().unwrap().stdout.is_empty());
+    let _ = std::fs::remove_dir_all(&casa);
+}

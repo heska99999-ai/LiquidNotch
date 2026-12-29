@@ -49,7 +49,11 @@ impl Richiesta {
     pub fn dal_gancio(v: &Value) -> Option<Self> {
         let (nome, a) = (v["tool_name"].as_str().filter(|n| !n.is_empty())?, &v["tool_input"]);
         let s = |k: &str| a[k].as_str().unwrap_or_default();
-        let righe = |k: &str| s(k).lines().count();
+        let righe = |k: &str| match s(k).lines().count() {
+            1 => tr("1 riga").to_string(),
+            n => tf("{} righe", &[&n]),
+        };
+        let file = || in_casa(s("file_path"), &std::env::var("USERPROFILE").unwrap_or_default());
         let r = match nome {
             "AskUserQuestion" => return Self::da_domande(&a["questions"]),
             "ExitPlanMode" => {
@@ -62,8 +66,8 @@ impl Richiesta {
                 let fuori = if a["dangerouslyDisableSandbox"] == true { format!("\n{}", tr("(fuori dalla sandbox)")) } else { String::new() };
                 Self::nuova(Che::Comando, &format!("{}{fuori}", s("command")))
             }
-            "Write" => Self::nuova(Che::File, &format!("{}\n{}", s("file_path"), tf("scrive {} righe", &[&righe("content")]))),
-            "Edit" => Self::nuova(Che::File, &format!("{}\n{}", s("file_path"), tf("toglie {} righe, ne mette {}", &[&righe("old_string"), &righe("new_string")]))),
+            "Write" => Self::nuova(Che::File, &format!("{}\n{}", file(), tf("scrive {}", &[&righe("content")]))),
+            "Edit" => Self::nuova(Che::File, &format!("{}\n{}", file(), tf("toglie {}, ne mette {}", &[&righe("old_string"), &righe("new_string")]))),
             _ if a.as_object().is_some_and(|o| o.len() == 1) && !s("url").is_empty() => Self::nuova(Che::Altro, s("url")),
             _ => {
                 // Di uno strumento che non si conosce si dice tutto quello che gli viene passato
@@ -181,6 +185,15 @@ pub const RIGA: f32 = 15.5;
 pub const BORDO: f32 = 8.0;
 pub const PULSANTE: f32 = 30.0;
 pub const PASSO_SCELTA: f32 = 29.0;
+
+/// I percorsi nella cartella dell'utente cominciano tutti uguali: "~" basta e si legge il resto.
+fn in_casa(p: &str, casa: &str) -> String {
+    let dritto = |s: &str| s.replace('/', "\\").to_lowercase();
+    match p.get(casa.len()..) {
+        Some(resto) if !casa.is_empty() && resto.starts_with(['\\', '/']) && dritto(p).starts_with(&dritto(casa)) => format!("~{resto}"),
+        _ => p.into(),
+    }
+}
 
 /// Toglie quello che potrebbe far leggere una cosa per un'altra. Dice anche se c'era.
 fn pulisci(s: &str) -> (String, bool) {
@@ -306,6 +319,8 @@ mod tests {
         assert!(w.che == Che::File && w.testo.starts_with("C:\\a\\prova.txt\n") && w.testo.contains('2'));
         assert!(w.stessa(&Richiesta::da_t3("file-change", "prova.txt", "").unwrap()));
         assert!(!w.stessa(&Richiesta::da_t3("file-change", "altro.txt", "").unwrap()));
+        let c = |p| in_casa(p, "C:\\Users\\Al");
+        assert_eq!([c("C:/users/al/x.txt"), c("C:\\Users\\Alba\\x"), c("C:\\Users\\Al"), c("è")], ["~/x.txt", "C:\\Users\\Alba\\x", "C:\\Users\\Al", "è"]);
         let m = g("mcp__github__create_issue", json!({ "title": "Ciao", "n": 3 }));
         assert!(m.testo.starts_with("github · create_issue\n") && m.testo.contains("title: Ciao") && m.testo.contains("n: 3"));
         // WebFetch passa anche altro: si vede tutto
