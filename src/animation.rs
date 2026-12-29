@@ -9,8 +9,10 @@ use crate::theme::{
     NOTIF_BANNER_H, NOTIF_BANNER_W,
 };
 
-/// La riga che si apre sotto la pillola quando un agente aspetta.
-const RIGA_ATTESA: f32 = 34.0;
+/// Le righe che si aprono sotto la pillola: una per ogni agente che aspetta.
+pub const RIGA_ATTESA: f32 = 34.0;
+/// Oltre queste, un'ultima riga dice quanti altri.
+pub const RIGHE_ATTESA: usize = 3;
 
 /// Per quanti secondi respira la luce di chi aspetta.
 const RESPIRO: f32 = 30.0;
@@ -111,6 +113,11 @@ pub enum HitId {
     Bolla,
     // Attività dal vivo
     Avviso,
+    // Chi aspetta una risposta: una riga ciascuno, poi quelli che non ci stanno
+    Attesa0,
+    Attesa1,
+    Attesa2,
+    AttesaAltri,
     // Ripiano dei file: cinque posti in vista
     TabFile,
     Rip0,
@@ -208,6 +215,7 @@ impl HitId {
     pub const NOTIFICA_VIA: [HitId; SLOT] = [HitId::NotifDismiss0, HitId::NotifDismiss1, HitId::NotifDismiss2, HitId::NotifDismiss3, HitId::NotifDismiss4];
     pub const RITAGLIO: [HitId; RITAGLI] = [HitId::Rit0, HitId::Rit1, HitId::Rit2, HitId::Rit3];
     pub const RITAGLIO_VIA: [HitId; RITAGLI] = [HitId::RitVia0, HitId::RitVia1, HitId::RitVia2, HitId::RitVia3];
+    pub const ATTESA: [HitId; RIGHE_ATTESA] = [HitId::Attesa0, HitId::Attesa1, HitId::Attesa2];
     pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
     pub const PROC_VIA: [HitId; 4] = [HitId::ProcVia0, HitId::ProcVia1, HitId::ProcVia2, HitId::ProcVia3];
 }
@@ -497,7 +505,11 @@ pub struct MotionState {
     /// Secondi da quando è comparso l'avviso: guida le animazioni delle icone
     pub hud_eta: f32,
     pub evento: Option<Evento>,
+    /// Chi aspetta, finché le righe sono aperte: ognuna con i secondi da quando c'è e il suo posto
+    pub attese: Vec<Attesa>,
     coda: VecDeque<Evento>,
+    /// Il primo della coda era stato interrotto: torna quando ha finito chi gli è passato davanti
+    ripreso: bool,
     ultimo_evento: u64,
     /// Messaggi arrivati di fila mentre il banner è aperto
     pub raffica: u32,
@@ -596,6 +608,8 @@ impl MotionState {
             hud_eta: 0.0,
             evento: None,
             coda: VecDeque::new(),
+            attese: Vec::new(),
+            ripreso: false,
             ultimo_evento: 0,
             raffica: 1,
             spie: [Spring::molla(0.0, 0.34, 0.6).fine(); 2],
@@ -617,7 +631,64 @@ impl MotionState {
         self.last_tick = Instant::now();
     }
 
+    fn righe_aperte(&self) -> bool {
+        self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| e.tipo == Tipo::T3Aspetta)
+    }
+
+    /// Dalla bolla, quando aspettano in più di uno: le righe tornano fuori, così si sceglie.
+    pub fn mostra_attese(&mut self, d: &AppData) {
+        let Some(l) = crate::t3::in_attesa(d).next() else { return };
+        let e = Evento { id: 0, tipo: Tipo::T3Aspetta, titolo: l.titolo.to_string(), sotto: String::new(), apri: l.thread.to_string(), quando: Instant::now(), mini: None };
+        self.mostra_evento(e, d.config.durata.fattore());
+    }
+
+    /// Una riga per ogni agente che aspetta. Chi ha avuto risposta esce, chi arriva si mette in fondo.
+    fn sincronizza_attese(&mut self, d: &AppData) {
+        if !self.righe_aperte() {
+            if self.hud_t.pos < 0.01 {
+                self.attese.clear();
+            }
+            return;
+        }
+        let ora: Vec<_> = crate::t3::in_attesa(d).collect();
+        if ora.is_empty() {
+            // Risposto a tutti: le righe svaniscono così come sono
+            self.dismiss_hud();
+            return;
+        }
+        self.attese.retain(|a| ora.iter().any(|l| l.thread == a.lavoro.thread));
+        for l in ora {
+            match self.attese.iter_mut().find(|a| a.lavoro.thread == l.thread) {
+                Some(a) => a.lavoro = l.clone(),
+                None => {
+                    let y = self.attese.len().min(RIGHE_ATTESA) as f32 * RIGA_ATTESA;
+                    self.attese.push(Attesa { lavoro: l.clone(), eta: 0.0, y: Spring::molla(y, 0.34, 0.9).with_precision(0.05, 0.3) });
+                }
+            }
+        }
+        for (i, a) in self.attese.iter_mut().enumerate() {
+            a.y.set_target(i as f32 * RIGA_ATTESA);
+        }
+    }
+
+    /// Quanto sono larghe e alte le righe tutte insieme.
+    fn misura_attese(&self) -> (f32, f32) {
+        let lunga = self.attese.iter().take(RIGHE_ATTESA).map(|a| {
+            let (t, c) = (crate::t3::in_riga(&a.lavoro).chars().count(), a.lavoro.chi.chars().count());
+            150.0 + (t + c) as f32 * 7.4
+        }).fold(0.0, f32::max);
+        let n = self.attese.len().min(RIGHE_ATTESA) + (self.attese.len() > RIGHE_ATTESA) as usize;
+        (lunga.clamp(236.0, 440.0), n as f32 * RIGA_ATTESA)
+    }
+
     pub fn trigger_hud(&mut self, kind: TransientHudKind, duration_secs: f32) {
+        // Il volume o un messaggio passano davanti, ma chi aspettava una risposta poi si deve rivedere
+        if kind != TransientHudKind::Evento && self.hud_kind == TransientHudKind::Evento && self.hud_remaining > 1.0 {
+            if let Some(e) = self.evento.clone().filter(|e| e.tipo.proprio()) {
+                self.coda.push_front(e);
+                self.ripreso = true;
+            }
+        }
         self.hud_kind = kind;
         self.hud_visto = kind;
         self.hud_remaining = duration_secs;
@@ -656,6 +727,7 @@ impl MotionState {
         self.gioco = gioco;
         self.dismiss_hud();
         self.coda.clear();
+        self.ripreso = false;
         self.su.snap(if gioco { 1.0 } else { 0.0 });
     }
 
@@ -684,26 +756,36 @@ impl MotionState {
             if expanded || zitto || (self.gioco && !e.tipo.in_gioco()) || superato(e, data) || e.quando.elapsed().as_secs() >= e.tipo.scade() {
                 continue;
             }
-            self.coda.retain(|x| x.tipo.gruppo() != e.tipo.gruppo());
+            if e.tipo == Tipo::T3Aspetta && self.righe_aperte() && self.hud_remaining > 0.0 {
+                // Le righe sono già fuori: la sua si aggiunge alle altre
+                let durata = e.tipo.durata() * data.config.durata.fattore();
+                (self.hud_remaining, self.hud_total) = (durata, durata);
+                continue;
+            }
+            self.coda.retain(|x| !stesso(x, e));
             self.coda.push_back(e.clone());
         }
+        self.coda.retain(|e| !superato(e, data));
         self.ultimo_evento = self.ultimo_evento.max(data.eventi_seq);
         while self.coda.len() > 3 {
             self.coda.pop_front();
         }
         if expanded {
             self.coda.clear();
-            return;
         }
-        let Some(primo) = self.coda.front() else { return };
+        let Some(primo) = self.coda.front() else {
+            self.ripreso = false;
+            return;
+        };
         let libero = self.hud_remaining <= 0.0
-            || match self.hud_kind {
+            || !self.ripreso && match self.hud_kind {
                 TransientHudKind::Notification | TransientHudKind::TimerDone => false,
-                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| e.tipo.gruppo() == primo.tipo.gruppo()),
+                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| stesso(e, primo)),
                 _ => true,
             };
         if libero {
             let e = self.coda.pop_front().unwrap();
+            self.ripreso = false;
             self.mostra_evento(e, data.config.durata.fattore());
         }
     }
@@ -849,11 +931,8 @@ impl MotionState {
                 self.trigger_hud(TransientHudKind::TimerDone, 3.5);
             }
             self.accogli_eventi(expanded, data);
-            // Risposto a T3: l'avviso non serve più
-            if self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| superato(e, data)) {
-                self.dismiss_hud();
-            }
         }
+        self.sincronizza_attese(data);
 
         self.sincronizza_ripiano(data, avvio);
 
@@ -967,7 +1046,8 @@ impl MotionState {
             (NOTIF_BANNER_W, NOTIF_BANNER_H)
         } else if let (true, TransientHudKind::Evento, Some(e)) = (show_hud, self.hud_kind, &self.evento) {
             if e.tipo == Tipo::T3Aspetta {
-                (a_riposo.0.max((150.0 + e.titolo.chars().count() as f32 * 7.4).clamp(236.0, 420.0)), a_riposo.1 + RIGA_ATTESA)
+                let (w, h) = self.misura_attese();
+                (a_riposo.0.max(w), a_riposo.1 + h)
             } else {
                 e.misura()
             }
@@ -979,8 +1059,7 @@ impl MotionState {
             if self.cursore_dentro { (w + 12.0, h + 4.0) } else { (w, h) }
         };
         if show_hud {
-            let sotto = self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| e.tipo == Tipo::T3Aspetta);
-            self.piano = if sotto { a_riposo.1 } else { 0.0 };
+            self.piano = if self.righe_aperte() { a_riposo.1 } else { 0.0 };
         } else if self.hud_t.pos < 0.01 {
             self.piano = 0.0;
         }
@@ -1130,6 +1209,11 @@ impl MotionState {
                     self.hud_kind = TransientHudKind::None;
                 }
             }
+        }
+
+        for a in &mut self.attese {
+            a.eta += dt;
+            a.y.step(dt);
         }
 
         if self.backdrop_fade < 1.0 {
@@ -1402,9 +1486,22 @@ fn quale_satellite(d: &AppData) -> Option<Satellite> {
     }
 }
 
-/// T3 aspettava una risposta e l'ha già avuta.
+/// Una riga sotto la pillola: chi aspetta.
+pub struct Attesa {
+    pub lavoro: crate::t3::Lavoro,
+    pub eta: f32,
+    pub y: Spring,
+}
+
+/// Aspettava una risposta e l'ha già avuta. Il titolo può cambiare o essere uguale a un altro: conta la conversazione.
 fn superato(e: &Evento, d: &AppData) -> bool {
-    e.tipo == Tipo::T3Aspetta && !d.t3.iter().any(|l| l.aspetta && *l.titolo == *e.titolo)
+    e.tipo == Tipo::T3Aspetta && !crate::t3::in_attesa(d).any(|l| *l.thread == *e.apri)
+}
+
+/// Stesso argomento: il nuovo prende il posto del vecchio. Due conversazioni diverse invece si dicono tutt'e due.
+fn stesso(a: &Evento, b: &Evento) -> bool {
+    a.tipo.gruppo() == b.tipo.gruppo()
+        && (!matches!(a.tipo, Tipo::T3Finito | Tipo::T3Errore | Tipo::T3Aspetta) || a.apri == b.apri || (a.tipo == Tipo::T3Aspetta && b.tipo == Tipo::T3Aspetta))
 }
 
 #[inline]
@@ -1487,7 +1584,7 @@ mod tests {
     fn la_bolla_sceglie_cosa_mostrare() {
         let mut d = AppData::default();
         assert_eq!(quale_satellite(&d), None);
-        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "Prova".into(), inizio: 0, aspetta: false }];
+        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "Prova".into(), chi: "".into(), inizio: 0, aspetta: false }];
         assert_eq!(quale_satellite(&d), Some(Satellite::T3));
         d.notifications.unread_count = 1;
         assert_eq!(quale_satellite(&d), Some(Satellite::Notifiche));
@@ -1517,9 +1614,9 @@ mod tests {
         let (mut m, mut d) = (MotionState::new(), AppData::default());
         passo(&mut m, &d, 1);
         let (w, h) = (m.w.target, m.h.target);
-        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "a".into(), inizio: 0, aspetta: true }];
+        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "a".into(), chi: "".into(), inizio: 0, aspetta: true }];
         d.eventi_seq = 1;
-        d.eventi = vec![Evento { id: 1, tipo: Tipo::T3Aspetta, titolo: "a".into(), sotto: String::new(), apri: "x".into(), quando: Instant::now(), mini: None }];
+        d.eventi = vec![Evento { id: 1, tipo: Tipo::T3Aspetta, titolo: "vecchio titolo".into(), sotto: String::new(), apri: "a".into(), quando: Instant::now(), mini: None }];
         passo(&mut m, &d, 2);
         // La pillola è alta come prima e la riga sta sotto
         assert_eq!((m.piano, m.h.target), (h, h + RIGA_ATTESA));
@@ -1537,6 +1634,58 @@ mod tests {
     }
 
     #[test]
+    fn ogni_agente_che_aspetta_ha_la_sua_riga() {
+        let passo = |m: &mut MotionState, d: &AppData, secondi: f32| {
+            for _ in 0..(120.0 * secondi) as usize {
+                m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+                m.step_dt(1.0 / 120.0, None, false, d);
+            }
+        };
+        let lavoro = |t: &str, aspetta| crate::t3::Lavoro { thread: t.into(), titolo: "stesso titolo".into(), chi: "Claude".into(), inizio: 0, aspetta };
+        let evento = |d: &mut AppData, tipo, thread: &str| {
+            d.eventi_seq += 1;
+            d.eventi.push(Evento { id: d.eventi_seq, tipo, titolo: "stesso titolo".into(), sotto: String::new(), apri: thread.into(), quando: Instant::now(), mini: None });
+        };
+        let chi = |m: &MotionState| m.attese.iter().map(|a| a.lavoro.thread.to_string()).collect::<Vec<_>>();
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        passo(&mut m, &d, 0.1);
+        let h = m.h.target;
+        d.t3 = vec![lavoro("a", true), lavoro("z", false)];
+        evento(&mut d, Tipo::T3Aspetta, "a");
+        passo(&mut m, &d, 1.0);
+        assert_eq!((chi(&m), m.h.target), (vec!["a".to_string()], h + RIGA_ATTESA));
+        // Un altro, di un altro agente: due righe, e la prima resta al suo posto
+        d.t3.push(lavoro("b", true));
+        evento(&mut d, Tipo::T3Aspetta, "b");
+        passo(&mut m, &d, 1.0);
+        assert_eq!((chi(&m), m.h.target), (vec!["a".to_string(), "b".to_string()], h + 2.0 * RIGA_ATTESA));
+        // Un lavoro finito non le caccia via; il volume passa davanti, poi tornano
+        evento(&mut d, Tipo::T3Finito, "t3code://z");
+        passo(&mut m, &d, 0.5);
+        assert_eq!(m.attese.len(), 2);
+        d.audio.hud_seq += 1;
+        passo(&mut m, &d, 1.0);
+        assert_eq!((m.hud_kind, m.piano), (TransientHudKind::Volume, 0.0));
+        passo(&mut m, &d, 2.0);
+        assert_eq!((chi(&m).len(), m.piano), (2, h));
+        // Risposto al primo, che ha lo stesso titolo dell'altro: esce solo la sua
+        d.t3[0].aspetta = false;
+        passo(&mut m, &d, 0.5);
+        assert_eq!((chi(&m), m.h.target), (vec!["b".to_string()], h + RIGA_ATTESA));
+        // Risposto anche al secondo: tocca al lavoro finito, che era rimasto in coda
+        d.t3[2].aspetta = false;
+        passo(&mut m, &d, 0.5);
+        assert!(m.evento.as_ref().unwrap().tipo == Tipo::T3Finito && m.piano == 0.0 && m.hud_remaining > 0.0);
+        // In cinque: tre righe e una per gli altri, e dalla bolla si riaprono
+        d.t3 = ["a", "b", "c", "d", "e"].map(|t| lavoro(t, true)).to_vec();
+        passo(&mut m, &d, 20.0);
+        assert_eq!((m.hud_remaining, m.attese.len()), (0.0, 0));
+        m.mostra_attese(&d);
+        passo(&mut m, &d, 0.5);
+        assert_eq!((m.attese.len(), m.h.target), (5, h + 4.0 * RIGA_ATTESA));
+    }
+
+    #[test]
     fn il_bordo_resta_acceso_finche_non_si_risponde() {
         let passo = |m: &mut MotionState, d: &AppData, secondi: usize| {
             for _ in 0..120 * secondi {
@@ -1544,7 +1693,7 @@ mod tests {
                 m.step_dt(1.0 / 120.0, None, false, d);
             }
         };
-        let lavoro = |t: &str, aspetta| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), inizio: 0, aspetta };
+        let lavoro = |t: &str, aspetta| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), chi: "".into(), inizio: 0, aspetta };
         let (mut m, mut d) = (MotionState::new(), AppData::default());
         d.config.bolla.t3 = false;
         d.t3 = vec![lavoro("a", false)];

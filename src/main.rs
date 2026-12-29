@@ -494,18 +494,24 @@ impl UiState {
         let _ = self.cmd_tx.send(BackendCommand::TimerSetPreset(secs));
     }
 
+    /// Porta a una conversazione: quella di T3 Code, o la scheda del terminale.
+    fn vai_da(&self, thread: &str) {
+        if let Some(l) = t3::collegamento(thread) {
+            let _ = self.cmd_tx.send(BackendCommand::Apri(l));
+        }
+    }
+
     /// Clic sulla bolla: porta dritti alla cosa se è una sola, altrimenti apre l'elenco.
     fn clic_bolla(&mut self) {
         use animation::Satellite;
         let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
         let nuove: Vec<u64> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.id).collect();
+        let aspettano: Vec<_> = t3::in_attesa(&d).collect();
         match self.motion.satellite {
-            Satellite::T3 if d.t3.len() == 1 => {
-                if let Some(l) = t3::collegamento(&d.t3[0].thread) {
-                    let _ = self.cmd_tx.send(BackendCommand::Apri(l));
-                }
-                return;
-            }
+            // Chi aspetta viene prima di chi lavora. Se sono in tanti le righe tornano fuori, così si sceglie
+            Satellite::T3 if aspettano.len() > 1 => return self.motion.mostra_attese(&d),
+            Satellite::T3 if aspettano.len() == 1 => return self.vai_da(&aspettano[0].thread),
+            Satellite::T3 if d.t3.len() == 1 => return self.vai_da(&d.t3[0].thread),
             Satellite::Notifiche if nuove.len() > 1 => {
                 // Tutte della stessa app: la sua pila si apre già
                 let mut app: Vec<&str> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.app_id.as_str()).collect();
@@ -939,7 +945,7 @@ fn firma(d: &state::AppData, aperto: bool) -> String {
         d.clock_hhmm, voci::scritto(&voci::fila(d)), d.notifications.unread_count, d.media.playing,
         d.config.style, d.config.glass_theme, d.config.pinned, d.timer.running, d.in_uso, parole::adesso(d),
     );
-    let t3: String = d.t3.iter().map(|l| format!("{}{}", l.thread, l.aspetta)).collect();
+    let t3: String = d.t3.iter().map(|l| format!("{}{}{}{}", l.thread, l.aspetta, l.titolo, l.chi)).collect();
     let base = format!("{base}|{t3}|{:?}|{}|{}", d.notturna, d.silenzio, d.sveglio);
     if !aperto {
         return base;
@@ -1167,6 +1173,25 @@ unsafe fn wnd_proc_inner(
                                     let _ = ui.cmd_tx.send(BackendCommand::Apri(e.apri));
                                 }
                             }
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+
+                        if let Some(i) = HitId::ATTESA.iter().position(|h| Some(*h) == hit) {
+                            ui.motion.trigger_press(HitId::ATTESA[i], mx, my);
+                            if let Some(a) = ui.motion.attese.get(i) {
+                                ui.vai_da(&a.lavoro.thread);
+                            }
+                            ui.motion.dismiss_hud();
+                            ui.ensure_anim_timer();
+                            ui.tick_and_present();
+                            return;
+                        }
+                        if hit == Some(HitId::AttesaAltri) {
+                            ui.motion.dismiss_hud();
+                            ui.apri_notifiche();
+                            ui.expanded_hover = true;
                             ui.ensure_anim_timer();
                             ui.tick_and_present();
                             return;
@@ -1504,6 +1529,7 @@ unsafe fn wnd_proc_inner(
                                     let _ = ui.cmd_tx.send(BackendCommand::QuickTaskManager);
                                 }
                                 HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Avviso | HitId::Ultimo => {}
+                                HitId::Attesa0 | HitId::Attesa1 | HitId::Attesa2 | HitId::AttesaAltri => {}
                                 // Già gestite sopra
                                 HitId::NotifCard0 | HitId::NotifCard1 | HitId::NotifCard2 | HitId::NotifCard3 | HitId::NotifCard4 => {}
                                 HitId::NotifDismiss0 | HitId::NotifDismiss1 | HitId::NotifDismiss2 | HitId::NotifDismiss3 | HitId::NotifDismiss4 => {}

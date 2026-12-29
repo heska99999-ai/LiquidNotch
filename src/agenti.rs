@@ -1,6 +1,5 @@
 //! Quanto resta agli agenti IA: sessione, settimana e quando si azzerano. Lo sa già T3 Code, che lo tiene in un
 //! file per ogni agente: qui si legge soltanto quello. Niente account, niente token, niente rete.
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -90,6 +89,24 @@ impl Agente {
     /// quello che resta della sessione non si può usare.
     pub fn che_conta(&self) -> Option<&Limite> {
         self.limiti.iter().find(|l| l.adesso() >= 99.5).or(self.limiti.first())
+    }
+}
+
+/// Come si chiama chi porta avanti quella conversazione, con lo stesso nome che ha nella pillola.
+pub fn nome_di(v: &[Agente], u: &Uso) -> String {
+    if let Some(a) = v.iter().find(|a| a.paga(u)).or(v.iter().find(|a| !u.istanza.is_empty() && a.istanza == u.istanza)) {
+        // "Claude + GPT" è una quota, non un nome
+        let suo = a.paga(u) && !a.gruppo.is_empty() && !a.gruppo.contains('+');
+        return if suo { a.gruppo.clone() } else { a.nome.clone() };
+    }
+    match u.istanza.as_str() {
+        "claudeAgent" => "Claude".into(),
+        "opencode" => "OpenCode".into(),
+        "githubCopilot" => "Copilot".into(),
+        i => {
+            let mut c = i.chars();
+            c.next().map(|a| a.to_uppercase().chain(c).collect()).unwrap_or_default()
+        }
     }
 }
 
@@ -199,12 +216,14 @@ fn firma(d: &Path) -> Vec<(PathBuf, Option<std::time::SystemTime>)> {
 }
 
 /// Chi ha appena passato la soglia. Una volta sola per ogni periodo: `detti` ricorda quali.
-fn quasi_finiti<'a>(v: &'a [Agente], detti: &mut HashSet<(String, i64, i64)>) -> Vec<(&'a Agente, &'a Limite)> {
+fn quasi_finiti<'a>(v: &'a [Agente], detti: &mut Vec<(String, i64, i64)>) -> Vec<(&'a Agente, &'a Limite)> {
     let mut r = Vec::new();
     for a in v {
         for l in a.limiti.iter().filter(|l| l.adesso() >= SOGLIA) {
-            // L'ora di azzeramento oscilla di qualche secondo fra una lettura e l'altra
-            if detti.insert((format!("{}{}", a.nome, a.gruppo), l.minuti, l.azzera.unwrap_or(0) / 3600)) {
+            // L'ora di azzeramento oscilla di qualche secondo fra una lettura e l'altra, anche a cavallo dell'ora
+            let (chi, quando) = (format!("{}{}", a.nome, a.gruppo), l.azzera.unwrap_or(0));
+            if !detti.iter().any(|d| d.0 == chi && d.1 == l.minuti && (d.2 - quando).abs() < 1800) {
+                detti.push((chi, l.minuti, quando));
                 r.push((a, l));
             }
         }
@@ -214,7 +233,7 @@ fn quasi_finiti<'a>(v: &'a [Agente], detti: &mut HashSet<(String, i64, i64)>) ->
 
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
-        let (mut prima, mut detti, mut primo_giro) = (Vec::new(), HashSet::new(), true);
+        let (mut prima, mut detti, mut primo_giro) = (Vec::new(), Vec::new(), true);
         loop {
             let (vede, avvisa, rimasta) = data.lock().map(|g| (g.config.schede.agenti, g.config.avvisa.agenti, g.config.quota_rimasta)).unwrap_or_default();
             match cartella().filter(|_| vede || avvisa) {
@@ -308,12 +327,31 @@ mod tests {
     #[test]
     fn avvisa_una_volta_per_periodo() {
         let mut v = leggi(&esempio());
-        let mut detti = HashSet::new();
+        let mut detti = Vec::new();
         assert_eq!(quasi_finiti(&v, &mut detti).len(), 1);
         v[1].limiti[0].usato = 97.0;
         assert!(quasi_finiti(&v, &mut detti).is_empty());
+        // A cavallo dell'ora la data balla di qualche secondo: è sempre lo stesso periodo
+        let ora = v[1].limiti[0].azzera.unwrap() / 3600 * 3600;
+        v[1].limiti[0].azzera = Some(ora);
+        assert_eq!(quasi_finiti(&v, &mut detti).len(), 1);
+        for x in [ora - 2, ora + 2] {
+            v[1].limiti[0].azzera = Some(x);
+            assert!(quasi_finiti(&v, &mut detti).is_empty(), "{x}");
+        }
         v[1].limiti[0].azzera = v[1].limiti[0].azzera.map(|a| a + 7 * 86400);
         assert_eq!(quasi_finiti(&v, &mut detti).len(), 1);
+    }
+
+    #[test]
+    fn il_nome_e_quello_della_pillola() {
+        let mut j = esempio();
+        j["instanceId"] = "antigravity".into();
+        let v = leggi(&j);
+        let u = |i: &str, m: &str| Uso { istanza: i.into(), modello: m.into(), fine: None };
+        assert_eq!(nome_di(&v, &u("antigravity", "gemini-4-carbon")), "Gemini");
+        assert_eq!(nome_di(&v, &u("antigravity", "claude-opus-5-5")), "Antigravity");
+        assert_eq!(["claudeAgent", "codex", ""].map(|i| nome_di(&[], &u(i, ""))), ["Claude", "Codex", ""]);
     }
 
     #[test]

@@ -895,7 +895,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                             Some(t) if crate::attese::e_di_qui(&t) => crate::attese::vai(&t, &data),
                             Some(t) => {
                                 if let Some(l) = crate::t3::collegamento(&t) {
-                                    shell_open(&l);
+                                    crate::t3::apri(&l);
                                 }
                             }
                             None => {}
@@ -943,7 +943,9 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                     BackendCommand::Apri(cosa) => {
                         if crate::attese::e_di_qui(&cosa) {
                             crate::attese::vai(&cosa, &data);
-                        } else if cosa.ends_with(":\\") || cosa.starts_with("t3code://") || Some(cosa.as_str()) == crate::t3::programma() {
+                        } else if cosa.starts_with("t3code://") || Some(cosa.as_str()) == crate::t3::programma() {
+                            crate::t3::apri(&cosa);
+                        } else if cosa.ends_with(":\\") {
                             unsafe {
                                 let _ = AllowSetForegroundWindow(u32::MAX);
                             }

@@ -640,7 +640,7 @@ impl Renderer {
                 if a > 0.004 {
                     self.alfa = a;
                     if m.piano > 0.0 {
-                        self.richiesta(sx, dx, mezzo, basso, exp < 0.25, m);
+                        self.richieste(sx, dx, mezzo, basso, exp < 0.25 && m.hud_remaining > 0.0, m);
                     } else {
                         self.avviso(sx, dx, alto, basso, exp < 0.25, m, d);
                     }

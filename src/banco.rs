@@ -512,7 +512,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 Apri => (aperto, tab) = (true, ActiveTab::Casa),
                 ApriSu(t) => (aperto, tab) = (true, t),
                 Aspetta(titolo, thread) => {
-                    d.t3 = vec![crate::t3::Lavoro { thread: thread.into(), titolo: titolo.into(), inizio: ora, aspetta: true }];
+                    d.t3 = vec![crate::t3::Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "Claude".into(), inizio: ora, aspetta: true }];
                     evento(Tipo::T3Aspetta, titolo, "Waiting for your reply");
                     d.eventi[0].apri = thread.into();
                 }
@@ -604,7 +604,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
     use crate::eventi::{Evento, Tipo::*};
     use crate::processi::{Fase, Processo};
     let mut m = MotionState::new();
-    let lavoro = |t: &str, da: i64, aspetta: bool| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), inizio: crate::t3::adesso() - da, aspetta };
+    let lavoro = |t: &str, da: i64, aspetta: bool| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), chi: "Claude".into(), inizio: crate::t3::adesso() - da, aspetta };
     let proc = |n: &str, cpu: f32, mb: f32, protetto: bool, fase: Fase| Processo { nome: n.into(), pid: std::process::id(), cpu, mb, protetto, fase };
     let px: Vec<u8> = (0..160 * 90).flat_map(|i| [(i % 160) as u8 + 60, (i / 160 * 2) as u8, 180, 255]).collect();
     let foto = Cosa::Immagine { dib: Arc::new(Vec::new()), mini: Arc::new(Miniatura { w: 160, h: 90, px }), w: 2560, h: 1440 };
@@ -620,20 +620,20 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
         ("t3_terminale", false, ActiveTab::ControlCenter, None), ("t3_terminale_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
-        ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
+        ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_due", false, ActiveTab::ControlCenter, Some(HitId::Attesa1)), ("ev_aspetta_tanti", false, ActiveTab::ControlCenter, None), ("ev_aspettano", false, ActiveTab::ControlCenter, None), ("ev_aspettano_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None),
     ];
     for (nome, aperto, tab, hover) in passi {
         let mut notif = false;
         let mut ev = |tipo, a: &str, b: &str| {
             d.eventi_seq += 1;
-            d.eventi = vec![Evento { id: d.eventi_seq, tipo, titolo: a.into(), sotto: b.into(), apri: String::new(), quando: Instant::now(), mini: None }];
+            d.eventi = vec![Evento { id: d.eventi_seq, tipo, titolo: a.into(), sotto: b.into(), apri: if tipo == T3Aspetta { a.into() } else { String::new() }, quando: Instant::now(), mini: None }];
         };
         m.dismiss_hud();
         match nome {
             "ev_finito" => ev(T3Finito, "Refactor the settings page", "Finished · 12 min"),
             "ev_errore" => ev(T3Errore, "Landing page", "Stopped with an error"),
-            "ev_aspetta" | "ev_aspetta_voci" | "ev_aspetta_musica" | "ev_aspetta_notch" => ev(T3Aspetta, "Landing page", "Waiting for your reply"),
+            "ev_aspetta" | "ev_aspetta_voci" | "ev_aspetta_musica" | "ev_aspetta_notch" | "ev_aspetta_due" | "ev_aspetta_tanti" => ev(T3Aspetta, "Landing page", "Waiting for your reply"),
             "ev_partita" => ev(Partita, "ELDEN RING", "1 h 24 min · GPU max 71° · CPU max 82°"),
             "ev_schermata" => {
                 ev(Schermata, "Screenshot taken", "On the clipboard · click to save");
@@ -711,12 +711,21 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "ev_aspetta" => d.t3 = vec![lavoro("Landing page", 42, true)],
             "ev_aspetta_voci" => d.config.in_vista = [crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Meteo, crate::voci::Voce::Rete].to_vec(),
             "ev_aspetta_musica" => d.media.playing = true,
-            "ev_aspetta_via" => d.media.playing = false,
+            "ev_aspetta_due" => {
+                d.t3.push(crate::t3::Lavoro { thread: "cli:codex-1:1".into(), titolo: "Codex · shop-api".into(), chi: "Codex".into(), inizio: 0, aspetta: true });
+                d.t3.push(crate::t3::Lavoro { chi: "Gemini".into(), ..lavoro("Write the release notes for the next version", 9, true) });
+            }
+            "ev_aspetta_tanti" => {
+                d.media.playing = false;
+                d.t3.extend([lavoro("Tests", 9, true), lavoro("Docs", 9, true)]);
+            }
+            "ev_aspettano" => d.t3.truncate(3),
+            "ev_aspetta_via" => d.t3.truncate(1),
             "ev_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
             "ev_partita" => d.config.style = crate::state::NotchStyle::FloatingPill,
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
-            "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],
+            "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), chi: "Claude Code".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],
             "t3_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
             "t3_aspetta_aperto" => d.config.style = crate::state::NotchStyle::FloatingPill,
             _ => {}

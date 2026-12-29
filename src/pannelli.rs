@@ -2,7 +2,7 @@
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1GeometrySink;
 
-use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RITAGLI};
+use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, RIGA_ATTESA, RIGHE_ATTESA, RITAGLI};
 use crate::appunti::Cosa;
 use crate::caratteri::Lato::{self, *};
 use crate::eventi::Tipo;
@@ -368,7 +368,8 @@ impl Renderer {
                 let (chiave, segno) = crate::t3::principale(d).map(|l| crate::t3::figura(&l.thread)).unwrap_or_default();
                 self.icona_app(&chiave, r(x - l * 0.5, y - l * 0.5, l, l), c, segno);
                 let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
-                let segno = if aspetta { "?".to_string() } else { d.t3.len().to_string() };
+                let quanti = if aspetta { crate::t3::in_attesa(d).count() } else { d.t3.len() };
+                let segno = if aspetta && quanti == 1 { "?".to_string() } else { quanti.to_string() };
                 if aspetta || d.t3.len() > 1 {
                     self.cerchio(bx, by, 7.5, col(c, 1.0));
                     self.testo(&segno, r(bx - 12.0, by - 8.0, 24.0, 16.0), 10.0, 700, Centro, inchiostro(0.95));
@@ -403,8 +404,13 @@ impl Renderer {
         let (mut titolo, dopo) = match m.satellite {
             Satellite::T3 => {
                 let Some(l) = crate::t3::principale(d) else { return };
-                let t = if d.t3.len() > 1 && !l.aspetta { tf("{} conversazioni al lavoro", &[&d.t3.len()]) } else { l.titolo.to_string() };
-                (t, if l.aspetta { tr("aspetta te").into() } else { crate::t3::durata(crate::t3::adesso() - l.inizio) })
+                let aspettano = crate::t3::in_attesa(d).count();
+                if aspettano > 1 {
+                    (tf("{} agenti aspettano te", &[&aspettano]), String::new())
+                } else {
+                    let t = if d.t3.len() > 1 && !l.aspetta { tf("{} conversazioni al lavoro", &[&d.t3.len()]) } else { l.titolo.to_string() };
+                    (t, if l.aspetta { tr("aspetta te").into() } else { crate::t3::durata(crate::t3::adesso() - l.inizio) })
+                }
             }
             Satellite::Timer => ("Timer".to_string(), format!("{}:{:02}", d.timer.remaining_secs / 60, d.timer.remaining_secs % 60)),
             Satellite::File => (if d.ripiano.len() == 1 { d.ripiano[0].nome.clone() } else { tf("{} file sul ripiano", &[&d.ripiano.len()]) }, String::new()),
@@ -505,25 +511,47 @@ impl Renderer {
         }
     }
 
-    /// Sotto la pillola, che resta com'è: chi aspetta una risposta.
-    pub(crate) fn richiesta(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState) {
-        let Some(ev) = m.evento.clone() else { return };
-        let (cy, t, tutto) = ((alto + basso) * 0.5 - 1.5, m.hud_eta, self.alfa);
-        self.zona(ok, r(sx, alto, dx - sx, basso - alto), HitId::Avviso);
-        let hov = m.hover[HitId::Avviso as usize];
-        self.pieno(r(sx + 17.0, alto, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
-        let (l, ix) = (21.0, sx + 28.0);
-        self.attorno(ix, cy, balzo(t - 0.10).max(0.01), 0.0, || {
-            let (chiave, segno) = crate::t3::figura(&ev.apri);
-            self.icona_app(&chiave, r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, segno);
-        });
-        let e = entra(t - 0.14);
-        self.alfa = tutto * e;
-        let dopo = tr("aspetta te");
-        let w = self.car.larghezza(dopo, 12.0, S);
-        let x = sx + 47.0 + 12.0 * (1.0 - e);
-        self.testo(&ev.titolo, D2D_RECT_F { left: x, top: cy - 12.0, right: dx - 29.0 - w, bottom: cy + 12.0 }, 13.0, S, Sx, bianco(T1));
-        self.testo(dopo, D2D_RECT_F { left: dx - 40.0 - w, top: cy - 12.0, right: dx - 18.0, bottom: cy + 12.0 }, 12.0, S, Dx, col(ARANCIO, 0.88 + 0.12 * hov));
+    /// Sotto la pillola, che resta com'è: chi aspetta una risposta. Una riga ciascuno, e ogni riga porta al suo.
+    pub(crate) fn richieste(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState) {
+        let tutto = self.alfa;
+        let alta = RIGA_ATTESA;
+        // Mentre il vetro si apre o si chiude, una riga si vede solo quando c'è già dentro
+        let dentro = |y: f32| ((basso - y - alta + 14.0) / 10.0).clamp(0.0, 1.0);
+        for (i, a) in m.attese.iter().take(RIGHE_ATTESA).enumerate() {
+            let (l, id) = (&a.lavoro, HitId::ATTESA[i]);
+            let y = alto + a.y.pos;
+            let cy = y + alta * 0.5 - 1.5;
+            self.zona(ok, r(sx, y, dx - sx, alta), id);
+            let (hov, t) = (m.hover[id as usize], a.eta);
+            self.alfa = tutto * dentro(y);
+            if hov > 0.01 {
+                self.pieno(r(sx + 7.0, y + 3.0, dx - sx - 14.0, alta - 7.0), 13.0, bianco(0.09 * hov));
+            }
+            self.pieno(r(sx + 17.0, y, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
+            let (lato, ix) = (21.0, sx + 28.0);
+            self.attorno(ix, cy, balzo(t - 0.10).max(0.01), 0.0, || {
+                let (chiave, segno) = crate::t3::figura(&l.thread);
+                self.icona_app(&chiave, r(ix - lato * 0.5, cy - lato * 0.5, lato, lato), VIOLA, segno);
+            });
+            let e = entra(t - 0.14);
+            self.alfa *= e;
+            let dopo = if l.chi.is_empty() { tr("aspetta te").to_string() } else { tf("{} aspetta te", &[&l.chi]) };
+            let w = self.car.larghezza(&dopo, 12.0, S);
+            let x = sx + 47.0 + 12.0 * (1.0 - e);
+            // Col mouse sopra una freccia dice che di lì si va
+            let fine = dx - 18.0 - 13.0 * hov;
+            self.testo(crate::t3::in_riga(l), D2D_RECT_F { left: x, top: cy - 12.0, right: fine - w - 11.0, bottom: cy + 12.0 }, 13.0, S, Sx, bianco(T1));
+            self.testo(&dopo, D2D_RECT_F { left: fine - w - 4.0, top: cy - 12.0, right: fine, bottom: cy + 12.0 }, 12.0, S, Dx, col(ARANCIO, 0.88 + 0.12 * hov));
+            self.icona("caret-right!", dx - 21.0, cy, 11.0, col(ARANCIO, hov));
+        }
+        if m.attese.len() > RIGHE_ATTESA {
+            let y = alto + alta * RIGHE_ATTESA as f32;
+            self.zona(ok, r(sx, y, dx - sx, alta), HitId::AttesaAltri);
+            self.alfa = tutto * dentro(y);
+            self.pieno(r(sx + 17.0, y, dx - sx - 34.0, 1.0), 0.5, bianco(0.12));
+            let t = tf("Altri {} aspettano te", &[&(m.attese.len() - RIGHE_ATTESA)]);
+            self.testo(&t, r(sx + 18.0, y, dx - sx - 36.0, alta - 3.0), 12.0, S, Centro, col(ARANCIO, 0.88 + 0.12 * m.hover[HitId::AttesaAltri as usize]));
+        }
         self.alfa = tutto;
     }
 

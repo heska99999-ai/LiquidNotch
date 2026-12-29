@@ -255,6 +255,38 @@ pub fn extract_accent_rgb(bgra_premul: &[u8]) -> [u8; 3] {
     hsv_to_rgb(h, s.clamp(0.55, 0.90), v.clamp(0.68, 0.95))
 }
 
+/// A che punto è il brano. I lettori lo dicono ogni tanto (i browser solo quando cambia qualcosa): in mezzo si conta.
+struct Posizione {
+    detta: f32,
+    base: f32,
+    da: Instant,
+    suona: bool,
+}
+
+impl Posizione {
+    /// `eta`: da quanti secondi il lettore l'ha detta.
+    fn passo(&mut self, detta: f32, eta: f32, suona: bool, nuovo: bool, durata: f32, ora: Instant) -> f32 {
+        let avanti = if self.suona { ora.saturating_duration_since(self.da).as_secs_f32() } else { 0.0 };
+        if nuovo || (detta - self.detta).abs() > 0.45 {
+            // Un'ora assurda vuol dire che il lettore non la tiene aggiornata
+            let eta = if suona && eta > 0.0 && detta + eta < durata { eta } else { 0.0 };
+            (self.detta, self.base, self.da) = (detta, detta + eta, ora);
+        } else if suona != self.suona {
+            // In pausa e di nuovo in corsa senza una posizione nuova: si resta dove si era arrivati
+            (self.base, self.da) = (self.base + avanti, ora);
+        }
+        self.suona = suona;
+        let avanti = if suona { ora.saturating_duration_since(self.da).as_secs_f32() } else { 0.0 };
+        (self.base + avanti).clamp(0.0, durata)
+    }
+}
+
+/// Secondi da un'ora di Windows a adesso.
+fn eta(quando: i64) -> f32 {
+    let ora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |t| t.as_secs_f64()) + 11_644_473_600.0;
+    (ora - quando as f64 / TICKS_PER_SEC) as f32
+}
+
 pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
     thread::spawn(move || {
         unsafe {
@@ -275,9 +307,7 @@ pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
         let mut art_retries_left: u8 = 0;
         let mut next_art_id: u64 = 1;
 
-        let mut last_raw_pos: f32 = 0.0;
-        let mut last_pos_anchor = Instant::now();
-        let mut last_playing = false;
+        let mut posizione = Posizione { detta: 0.0, base: 0.0, da: Instant::now(), suona: false };
 
         loop {
             // Wake immediately on commands, otherwise poll every 250ms
@@ -339,9 +369,8 @@ pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
                                                 .and_then(|o| o.get().ok())
                                                 .unwrap_or(false)
                                             {
-                                                last_raw_pos =
-                                                    ((target - start) as f64 / TICKS_PER_SEC) as f32;
-                                                last_pos_anchor = Instant::now();
+                                                let p = ((target - start) as f64 / TICKS_PER_SEC) as f32;
+                                                (posizione.detta, posizione.base, posizione.da) = (p, p, Instant::now());
                                             }
                                         }
                                     }
@@ -392,8 +421,6 @@ pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
                         cached_art = None;
                         cached_accent = DEFAULT_ACCENT;
                         art_retries_left = 4;
-                        last_raw_pos = 0.0;
-                        last_pos_anchor = Instant::now();
                     }
 
                     // Decode album art only when track changes (with brief retries if thumbnail lags)
@@ -431,31 +458,18 @@ pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
 
                         if dur_secs > 0.5 {
                             info.duration_secs = dur_secs;
-                            // Anchor whenever SMTC updates its raw position or playback resumes/pauses
-                            if track_changed
-                                || (raw_pos_secs - last_raw_pos).abs() > 0.45
-                                || info.playing != last_playing
-                            {
-                                last_raw_pos = raw_pos_secs;
-                                last_pos_anchor = Instant::now();
-                            }
-                            let interp = if info.playing {
-                                last_raw_pos + last_pos_anchor.elapsed().as_secs_f32()
-                            } else {
-                                last_raw_pos
-                            };
-                            info.position_secs = interp.clamp(0.0, dur_secs);
+                            let eta = tl.LastUpdatedTime().map_or(0.0, |t| eta(t.UniversalTime));
+                            info.position_secs = posizione.passo(raw_pos_secs, eta, info.playing, track_changed, dur_secs, Instant::now());
                         }
                     }
 
-                    last_playing = info.playing;
                     info.album_art = cached_art.clone();
                     info.accent_rgb = cached_accent;
                 } else {
                     cached_track_key.clear();
                     cached_art = None;
                     cached_accent = DEFAULT_ACCENT;
-                    last_playing = false;
+                    posizione.suona = false;
                 }
             }
 
@@ -479,6 +493,24 @@ mod tests {
         );
         assert_eq!(clean_app_name("msedge.exe"), "Edge");
         assert_eq!(clean_app_name("vlc.exe"), "VLC");
+    }
+
+    #[test]
+    fn la_posizione_non_salta_e_non_resta_indietro() {
+        let t = Instant::now();
+        let s = |x: f32| t + Duration::from_secs_f32(x);
+        let mut p = Posizione { detta: 0.0, base: 0.0, da: t, suona: false };
+        // Il notch parte a brano iniziato: il browser aveva detto "0" quaranta secondi fa
+        assert_eq!(p.passo(0.0, 40.0, true, true, 200.0, s(0.0)), 40.0);
+        assert!((p.passo(0.0, 45.0, true, false, 200.0, s(5.0)) - 45.0).abs() < 0.01);
+        // Pausa e ripresa senza una posizione nuova: si resta lì
+        assert!((p.passo(0.0, 46.0, false, false, 200.0, s(6.0)) - 46.0).abs() < 0.01);
+        assert!((p.passo(0.0, 90.0, false, false, 200.0, s(50.0)) - 46.0).abs() < 0.01);
+        assert!((p.passo(0.0, 91.0, true, false, 200.0, s(51.0)) - 46.0).abs() < 0.01);
+        assert!((p.passo(0.0, 93.0, true, false, 200.0, s(53.0)) - 48.0).abs() < 0.01);
+        // Si salta avanti; poi un lettore con l'ora sballata
+        assert_eq!(p.passo(120.0, 0.0, true, false, 200.0, s(54.0)), 120.0);
+        assert_eq!(p.passo(10.0, 9.0e9, true, false, 200.0, s(55.0)), 10.0);
     }
 
     #[test]

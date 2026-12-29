@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
 use crate::agenti::Uso;
 use crate::eventi::{annuncia, Tipo};
@@ -20,6 +21,8 @@ use crate::state::{AppData, NotificationItem, SharedData};
 pub struct Lavoro {
     pub thread: Arc<str>,
     pub titolo: Arc<str>,
+    /// L'agente che ci lavora: "Claude", "Gemini", "Codex"...
+    pub chi: Arc<str>,
     /// Secondi dal 1970
     pub inizio: i64,
     pub aspetta: bool,
@@ -28,13 +31,17 @@ pub struct Lavoro {
 /// Le righe di T3 nell'elenco delle notifiche hanno un numero che le vere non possono avere.
 const RIGA: u64 = 1 << 62;
 
+/// Una domanda può restare aperta anche a lavoro finito, e può farla un aiutante: lì conta solo l'ultimo giro.
 const QUERY: &str = "select r.run_id, r.thread_id, r.status, \
     strftime('%s', coalesce(json_extract(r.payload_json,'$.startedAt'), r.requested_at)), \
     ifnull(strftime('%s', r.completed_at),''), ifnull(t.title,''), \
-    exists(select 1 from orchestration_v2_projection_runtime_requests q where q.thread_id=r.thread_id and q.resolved_at is null) \
+    ifnull(q.quando,''), ifnull(r.provider_instance_id, r.provider), ifnull(json_extract(r.payload_json,'$.modelSelection.model'),'') \
     from orchestration_v2_projection_runs r join orchestration_v2_projection_threads t on t.thread_id=r.thread_id \
-    where t.deleted_at is null and json_extract(t.payload_json,'$.lineage.parentThreadId') is null \
-    and (r.completed_at is null or r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds')) \
+    left join (select thread_id, max(created_at) quando from orchestration_v2_projection_runtime_requests where status='pending' group by 1) q \
+    on q.thread_id=r.thread_id where t.deleted_at is null and ((json_extract(t.payload_json,'$.lineage.parentThreadId') is null \
+    and (r.completed_at is null or r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-60 seconds'))) \
+    or (q.quando is not null and t.archived_at is null \
+    and not exists(select 1 from orchestration_v2_projection_runs x where x.thread_id=r.thread_id and x.ordinal>r.ordinal))) \
     order by r.requested_at";
 
 /// Quali agenti si stanno usando, e con che modello. Contano anche quelli chiamati da altri agenti.
@@ -69,8 +76,24 @@ pub fn figura(thread: &str) -> (String, &'static str) {
     (programma().map(|p| format!("file:{p}")).unwrap_or_default(), "chat-text")
 }
 
+/// Apre una conversazione, o solo il programma, e lo porta davanti.
+pub fn apri(cosa: &str) {
+    if let Some(p) = programma() {
+        crate::attese::porta_davanti_programma(p);
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(u32::MAX);
+    }
+    crate::monitors::shell_open(cosa);
+}
+
 fn semplice(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+}
+
+/// Un pezzo di indirizzo: le conversazioni aperte da un altro agente hanno nomi con dentro i due punti.
+fn nel_link(s: &str) -> String {
+    s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~:".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
 }
 
 /// Il collegamento che apre proprio quella conversazione, altrimenti il programma.
@@ -79,15 +102,25 @@ pub fn collegamento(thread: &str) -> Option<String> {
         return Some(thread.into());
     }
     let amb = cartella().and_then(|d| std::fs::read_to_string(d.join("environment-id")).ok()).unwrap_or_default();
-    if semplice(amb.trim()) && semplice(thread) {
-        return Some(format!("t3code://threads/{}/{thread}", amb.trim()));
+    if semplice(amb.trim()) && !thread.is_empty() {
+        return Some(format!("t3code://threads/{}/{}", amb.trim(), nel_link(thread)));
     }
     programma().map(String::from)
 }
 
+/// Il titolo nella riga di chi aspetta. Lì il nome dell'agente è scritto a parte: del terminale resta la cartella.
+pub fn in_riga(l: &Lavoro) -> &str {
+    if crate::attese::e_di_qui(&l.thread) { crate::attese::in_breve(&l.titolo) } else { &l.titolo }
+}
+
+/// Chi aspetta una risposta, in ordine.
+pub fn in_attesa(d: &AppData) -> impl Iterator<Item = &Lavoro> {
+    d.t3.iter().filter(|l| l.aspetta)
+}
+
 /// Quella che merita il clic: prima chi aspetta, poi l'ultima partita.
 pub fn principale(d: &AppData) -> Option<&Lavoro> {
-    d.t3.iter().find(|l| l.aspetta).or(d.t3.last())
+    in_attesa(d).next().or(d.t3.last())
 }
 
 pub fn adesso() -> i64 {
@@ -102,16 +135,26 @@ pub fn durata(s: i64) -> String {
     }
 }
 
-/// L'elenco del pannello notifiche: in cima le conversazioni al lavoro, poi le notifiche vere.
+/// Il numero di una riga dell'elenco: dipende dalla conversazione e non dal posto, che può cambiare sotto il mouse.
+fn riga(thread: &str) -> u64 {
+    RIGA | (thread.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) & (RIGA - 1))
+}
+
+/// L'elenco del pannello notifiche: in cima chi aspetta, poi le conversazioni al lavoro e le notifiche vere.
 pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
     let ora = adesso();
-    let mut v: Vec<NotificationItem> = d.t3.iter().rev().enumerate().map(|(i, l)| NotificationItem {
-        id: RIGA | i as u64,
+    let detto = |l: &Lavoro| {
+        let t = if l.aspetta { tr("Aspetta una tua risposta") } else { tr("Al lavoro") };
+        // Nel terminale il nome dell'agente è già nel titolo
+        if l.chi.is_empty() || crate::attese::e_di_qui(&l.thread) { t.into() } else { format!("{} · {t}", l.chi) }
+    };
+    let mut v: Vec<NotificationItem> = in_attesa(d).chain(d.t3.iter().rev().filter(|l| !l.aspetta)).map(|l| NotificationItem {
+        id: riga(&l.thread),
         app_id: figura(&l.thread).0,
         app_name: if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
         app_accent_rgb: crate::theme::VIOLA,
         title: l.titolo.to_string(),
-        body: if l.aspetta { tr("Aspetta una tua risposta").into() } else { tr("Al lavoro").into() },
+        body: detto(l),
         time_hhmm: durata(ora - l.inizio),
         arrival_unix: l.inizio,
         read: true,
@@ -123,7 +166,7 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
 }
 
 pub fn da_riga(d: &AppData, id: u64) -> Option<Arc<str>> {
-    (id & RIGA != 0).then(|| d.t3.iter().rev().nth((id & !RIGA) as usize).map(|l| l.thread.clone())).flatten()
+    d.t3.iter().find(|l| riga(&l.thread) == id).map(|l| l.thread.clone())
 }
 
 pub fn e_riga(id: u64) -> bool {
@@ -153,18 +196,25 @@ struct Riga {
     lavoro: Lavoro,
     stato: String,
     fine: Option<i64>,
+    /// Quando è stata fatta l'ultima domanda ancora aperta; vuoto = non aspetta
+    domanda: String,
+    uso: Uso,
 }
 
 fn leggi(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Riga>> {
     let righe = sql.interroga(&d.join("statev2.sqlite").to_string_lossy(), 1, QUERY)?;
     Some(righe.into_iter().filter_map(|c| {
-        let [run, thread, stato, inizio, fine, titolo, aspetta] = <[String; 7]>::try_from(c).ok()?;
+        let [run, thread, stato, inizio, fine, titolo, domanda, istanza, modello] = <[String; 9]>::try_from(c).ok()?;
+        let aspetta = !domanda.is_empty();
         let titolo = if titolo.trim().is_empty() { tr("Conversazione").into() } else { titolo };
         Some(Riga {
             run,
-            lavoro: Lavoro { thread: thread.into(), titolo: titolo.into(), inizio: inizio.parse().ok()?, aspetta: aspetta == "1" },
+            lavoro: Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "".into(), inizio: inizio.parse().ok()?, aspetta },
             stato,
-            fine: fine.parse().ok(),
+            // Finché c'è una domanda aperta non è finita per davvero
+            fine: fine.parse().ok().filter(|_| !aspetta),
+            domanda,
+            uso: Uso { istanza, modello, fine: None },
         })
     }).collect())
 }
@@ -184,14 +234,17 @@ enum Novita {
     Aspetta(Lavoro),
 }
 
-/// Confronta con il giro prima. `prima`: quelle al lavoro, per numero di esecuzione.
-fn confronta(prima: &HashMap<String, Lavoro>, righe: &[Riga]) -> Vec<Novita> {
+/// Confronta con il giro prima. `prima`: quelle al lavoro, per numero di esecuzione, con la loro domanda.
+fn confronta(prima: &HashMap<String, (Lavoro, String)>, righe: &[Riga]) -> Vec<Novita> {
     let mut v = Vec::new();
     for r in righe {
         let c = prima.get(&r.run);
         match (r.fine, c) {
-            (None, c) => {
-                if r.lavoro.aspetta && !c.is_some_and(|c| c.aspetta) {
+            (None, _) => {
+                // Vale la domanda, non l'esecuzione: fra una risposta e la domanda dopo può passare meno di un giro
+                let nota = prima.values().any(|(l, d)| l.thread == r.lavoro.thread && *d == r.domanda);
+                let detta = v.iter().any(|n| matches!(n, Novita::Aspetta(l) if l.thread == r.lavoro.thread));
+                if r.lavoro.aspetta && !nota && !detta {
                     v.push(Novita::Aspetta(r.lavoro.clone()));
                 }
             }
@@ -215,7 +268,7 @@ fn confronta(prima: &HashMap<String, Lavoro>, righe: &[Riga]) -> Vec<Novita> {
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
         let Some(sql) = Sqlite::load() else { return };
-        let mut prima: Option<HashMap<String, Lavoro>> = None;
+        let mut prima: Option<HashMap<String, (Lavoro, String)>> = None;
         let (mut shm, mut segno) = (None, 0u64);
         let (mut vivo, mut visto) = (false, None::<Instant>);
         let mut voleva = false;
@@ -254,8 +307,12 @@ pub fn avvia(data: SharedData) {
                 pubblica(&data, Vec::new(), di_t3);
                 continue;
             }
-            let Some(righe) = leggi(&sql, &dir) else { continue };
+            let Some(mut righe) = leggi(&sql, &dir) else { continue };
             segno = s;
+            let agenti = data.lock().map(|g| g.agenti.clone()).unwrap_or_default();
+            for r in &mut righe {
+                r.lavoro.chi = crate::agenti::nome_di(&agenti, &r.uso).into();
+            }
             if let Some(p) = &prima {
                 for n in confronta(p, &righe) {
                     let apri = |l: &Lavoro| collegamento(&l.thread).unwrap_or_default();
@@ -264,12 +321,12 @@ pub fn avvia(data: SharedData) {
                         Novita::Finito(_, s) if s < 20 && davanti() => {}
                         Novita::Finito(l, s) => annuncia(&data, Tipo::T3Finito, &*l.titolo, tf("Ha finito · {}", &[&durata(s)]), apri(&l)),
                         Novita::Errore(l) => annuncia(&data, Tipo::T3Errore, &*l.titolo, tr("Si è fermato per un errore"), apri(&l)),
-                        Novita::Aspetta(l) => annuncia(&data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), apri(&l)),
+                        Novita::Aspetta(l) => annuncia(&data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), &*l.thread),
                     }
                 }
             }
             let attive: Vec<Riga> = righe.into_iter().filter(|r| r.fine.is_none()).collect();
-            prima = Some(attive.iter().map(|r| (r.run.clone(), r.lavoro.clone())).collect());
+            prima = Some(attive.iter().map(|r| (r.run.clone(), (r.lavoro.clone(), r.domanda.clone()))).collect());
             let mut lavori: Vec<Lavoro> = Vec::new();
             for r in attive {
                 if !lavori.iter().any(|l| l.thread == r.lavoro.thread) {
@@ -320,15 +377,15 @@ mod tests {
     use super::*;
 
     fn riga(run: &str, thread: &str, stato: &str, fine: Option<i64>, aspetta: bool) -> Riga {
-        let lavoro = Lavoro { thread: thread.into(), titolo: thread.into(), inizio: 100, aspetta };
-        Riga { run: run.into(), lavoro, stato: stato.into(), fine }
+        let lavoro = Lavoro { thread: thread.into(), titolo: thread.into(), chi: "".into(), inizio: 100, aspetta };
+        Riga { run: run.into(), lavoro, stato: stato.into(), fine, domanda: if aspetta { "10:00".into() } else { String::new() }, uso: Uso { istanza: String::new(), modello: String::new(), fine: None } }
     }
 
     #[test]
     fn annuncia_solo_i_cambiamenti() {
-        let prima: HashMap<String, Lavoro> =
+        let prima: HashMap<String, (Lavoro, String)> =
             [riga("1", "a", "running", None, false), riga("2", "b", "running", None, false), riga("3", "c", "running", None, true)]
-                .into_iter().map(|r| (r.run, r.lavoro)).collect();
+                .into_iter().map(|r| (r.run, (r.lavoro, r.domanda))).collect();
         let v = confronta(&prima, &[
             riga("1", "a", "completed", Some(400), false),
             riga("2", "b", "running", None, true),
@@ -342,14 +399,88 @@ mod tests {
 
     #[test]
     fn messaggio_in_coda_o_fermato_non_sono_una_fine() {
-        let prima: HashMap<String, Lavoro> = [riga("1", "a", "running", None, false), riga("2", "b", "running", None, false)]
-            .into_iter().map(|r| (r.run, r.lavoro)).collect();
+        let prima: HashMap<String, (Lavoro, String)> = [riga("1", "a", "running", None, false), riga("2", "b", "running", None, false)]
+            .into_iter().map(|r| (r.run, (r.lavoro, r.domanda))).collect();
         let v = confronta(&prima, &[
             riga("1", "a", "completed", Some(400), false),
             riga("5", "a", "queued", None, false),
             riga("2", "b", "interrupted", Some(400), false),
         ]);
         assert!(v.is_empty(), "{v:?}");
+    }
+
+    #[test]
+    fn una_domanda_nuova_si_dice_anche_se_la_vecchia_e_appena_finita() {
+        let r = riga("1", "a", "running", None, true);
+        let prima: HashMap<String, (Lavoro, String)> = [(r.run.clone(), (r.lavoro.clone(), r.domanda.clone()))].into();
+        let v = confronta(&prima, &[Riga { domanda: "10:01".into(), ..riga("1", "a", "running", None, true) }]);
+        assert!(matches!(v.as_slice(), [Novita::Aspetta(_)]), "{v:?}");
+        // La stessa domanda in un'esecuzione nuova invece è già stata detta, e due esecuzioni non la dicono due volte
+        assert!(confronta(&prima, &[riga("2", "a", "queued", None, true)]).is_empty());
+        assert_eq!(confronta(&HashMap::new(), &[riga("1", "a", "running", None, true), riga("2", "a", "queued", None, true)]).len(), 1);
+    }
+
+    #[test]
+    fn le_righe_dell_elenco_seguono_la_conversazione() {
+        let _g = crate::lingua::prova(crate::lingua::Lingua::Italiano);
+        let l = |t: &str, aspetta| Lavoro { thread: t.into(), titolo: t.into(), chi: "Gemini".into(), inizio: 0, aspetta };
+        let mut d = AppData { t3: vec![l("a", false), l("b", true), l("c", false)], ..Default::default() };
+        let v = elenco(&d);
+        assert_eq!(v.iter().map(|n| n.title.as_str()).collect::<Vec<_>>(), ["b", "c", "a"], "prima chi aspetta");
+        assert_eq!(v[0].body, "Gemini · Aspetta una tua risposta");
+        // Fra il disegno e il clic una finisce: il clic porta ancora dove c'era scritto
+        d.t3.remove(1);
+        assert_eq!(da_riga(&d, v[1].id).as_deref(), Some("c"));
+        assert!(da_riga(&d, v[0].id).is_none() && e_riga(v[0].id) && !e_riga(77));
+    }
+
+    #[test]
+    fn il_collegamento_regge_ogni_nome() {
+        assert_eq!(nel_link("mcp:launch:0a-9"), "mcp:launch:0a-9");
+        assert_eq!(nel_link("a/b?c%&\" d"), "a%2Fb%3Fc%25%26%22%20d");
+    }
+
+    /// Un archivio con la forma di quello di T3 Code, per vedere chi risulta in attesa.
+    #[test]
+    fn chi_aspetta_secondo_l_archivio() {
+        let Some(sql) = Sqlite::load() else { return };
+        let d = std::env::temp_dir().join(format!("liquidnotch-t3-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("statev2.sqlite").to_string_lossy().into_owned();
+        let fa = |q: &str| assert!(sql.interroga(&f, 6, q).is_some(), "{q}");
+        fa("create table orchestration_v2_projection_runs(run_id, thread_id, ordinal, provider, provider_instance_id, status, requested_at, completed_at, payload_json)");
+        fa("create table orchestration_v2_projection_threads(thread_id, title, deleted_at, archived_at, payload_json)");
+        fa("create table orchestration_v2_projection_runtime_requests(thread_id, status, created_at, resolved_at)");
+        let vecchio = "2020-01-01T00:00:00.000Z";
+        for (t, padre, fine, domanda) in [
+            ("lavora", "null", "null", ""), ("chiede", "null", "null", "pending"), ("scaduta", "null", "null", "expired"),
+            ("finita", "null", "x", ""), ("finita_chiede", "null", "x", "pending"), ("aiutante", "\"lavora\"", "null", ""), ("aiutante_chiede", "\"lavora\"", "null", "pending"),
+        ] {
+            let fine = if fine == "x" { format!("'{vecchio}'") } else { fine.into() };
+            fa(&format!("insert into orchestration_v2_projection_threads values('{t}','{t}',null,null,'{{\"lineage\":{{\"parentThreadId\":{padre}}}}}')"));
+            for n in 1..3 {
+                // Il primo giro è finito da un pezzo
+                let fine = if n == 1 { format!("'{vecchio}'") } else { fine.clone() };
+                fa(&format!("insert into orchestration_v2_projection_runs values('{t}{n}','{t}',{n},'codex',null,'running','{vecchio}',{fine},'{{}}')"));
+            }
+            if !domanda.is_empty() {
+                fa(&format!("insert into orchestration_v2_projection_runtime_requests values('{t}','{domanda}','{vecchio}',null)"));
+            }
+        }
+        let v = leggi(&sql, &d).unwrap();
+        let mut v: Vec<_> = v.iter().map(|r| (r.run.as_str(), r.lavoro.aspetta, r.fine.is_none(), r.uso.istanza.as_str())).collect();
+        v.sort();
+        assert_eq!(v, [("aiutante_chiede2", true, true, "codex"), ("chiede2", true, true, "codex"), ("finita_chiede2", true, true, "codex"), ("lavora2", false, true, "codex"), ("scaduta2", false, true, "codex")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    #[ignore = "legge il T3 Code di questo PC"]
+    fn conversazioni_dal_vivo() {
+        let (sql, d) = (Sqlite::load().unwrap(), cartella().unwrap());
+        let t = Instant::now();
+        let v = leggi(&sql, &d).expect("l'interrogazione non va");
+        println!("{:?} · {:?}", t.elapsed(), v.iter().map(|r| (&r.lavoro.titolo, &r.uso, &r.domanda)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -363,7 +494,7 @@ mod tests {
     #[test]
     fn le_due_fonti_non_si_pestano() {
         let data: SharedData = Default::default();
-        let l = |t: &str| Lavoro { thread: t.into(), titolo: t.into(), inizio: 0, aspetta: true };
+        let l = |t: &str| Lavoro { thread: t.into(), titolo: t.into(), chi: "".into(), inizio: 0, aspetta: true };
         let ora = || data.lock().unwrap().t3.iter().map(|l| l.thread.to_string()).collect::<Vec<_>>();
         pubblica(&data, vec![l("cli:codex-1:5")], crate::attese::e_di_qui);
         pubblica(&data, vec![l("a"), l("b")], di_t3);

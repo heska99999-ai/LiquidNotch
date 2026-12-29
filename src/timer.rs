@@ -70,6 +70,22 @@ pub fn tick_timer(state: &mut TimerState) -> bool {
     }
 }
 
+/// Fa passare i secondi trascorsi da `da`, e tiene il resto per il giro dopo: arrotondando ogni volta il conto
+/// resterebbe indietro di qualche minuto all'ora. Dopo una sospensione recupera. Vero = appena finito.
+fn avanza(state: &mut TimerState, da: &mut Instant, ora: Instant) -> bool {
+    if !state.running {
+        *da = ora;
+        return false;
+    }
+    while ora.duration_since(*da) >= Duration::from_secs(1) {
+        *da += Duration::from_secs(1);
+        if tick_timer(state) {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn spawn_timer_worker(data: SharedData, rx: Receiver<TimerCommand>) {
     thread::spawn(move || {
         let mut last_tick = Instant::now();
@@ -78,6 +94,9 @@ pub fn spawn_timer_worker(data: SharedData, rx: Receiver<TimerCommand>) {
                 Ok(cmd) => {
                     let mut toast: Option<String> = None;
                     if let Ok(mut guard) = data.lock() {
+                        if !guard.timer.running {
+                            last_tick = Instant::now();
+                        }
                         if let TimerCommand::SetPreset(s) = cmd {
                             toast = Some(format!("Timer {} min", s / 60));
                         }
@@ -88,29 +107,23 @@ pub fn spawn_timer_worker(data: SharedData, rx: Receiver<TimerCommand>) {
                             guard.action_toast = msg;
                             guard.toast_seq = guard.toast_seq.wrapping_add(1);
                         }
-                        if guard.timer.running {
-                            last_tick = Instant::now();
-                        }
                     }
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             }
 
-            if last_tick.elapsed() >= Duration::from_secs(1) {
-                last_tick = Instant::now();
-                let mut just_finished = false;
-                if let Ok(mut guard) = data.lock() {
-                    if tick_timer(&mut guard.timer) {
-                        just_finished = true;
-                        guard.action_toast = tr("Timer completato!").to_string();
-                        guard.toast_seq = guard.toast_seq.wrapping_add(1);
-                    }
+            let mut just_finished = false;
+            if let Ok(mut guard) = data.lock() {
+                if avanza(&mut guard.timer, &mut last_tick, Instant::now()) {
+                    just_finished = true;
+                    guard.action_toast = tr("Timer completato!").to_string();
+                    guard.toast_seq = guard.toast_seq.wrapping_add(1);
                 }
-                if just_finished {
-                    unsafe {
-                        let _ = MessageBeep(MB_OK);
-                    }
+            }
+            if just_finished {
+                unsafe {
+                    let _ = MessageBeep(MB_OK);
                 }
             }
         }
@@ -144,6 +157,24 @@ mod tests {
         apply_timer_command(&mut t, TimerCommand::StartPause);
         assert!(t.running);
         assert_eq!(t.remaining_secs, 60);
+    }
+
+    #[test]
+    fn il_conto_non_resta_indietro() {
+        let mut t = TimerState::default();
+        apply_timer_command(&mut t, TimerCommand::SetPreset(1500));
+        apply_timer_command(&mut t, TimerCommand::StartPause);
+        let inizio = Instant::now();
+        let mut da = inizio;
+        // Si guarda ogni 215 ms: dopo dieci minuti ne sono passati dieci
+        for i in 1..=2790u32 {
+            avanza(&mut t, &mut da, inizio + Duration::from_millis(215) * i);
+        }
+        assert_eq!(t.remaining_secs, 1500 - 599);
+        // Il PC ha dormito più del tempo rimasto: finisce una volta sola
+        assert!(avanza(&mut t, &mut da, inizio + Duration::from_secs(9000)));
+        assert!(!avanza(&mut t, &mut da, inizio + Duration::from_secs(9002)));
+        assert_eq!((t.remaining_secs, t.finished_seq), (0, 1));
     }
 
     #[test]

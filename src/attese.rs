@@ -525,8 +525,12 @@ fn filo(p: &Path, b: &Biglietto) -> String {
     format!("{PREFISSO}{}:{}", p.file_stem().unwrap_or_default().to_string_lossy(), b.inizio)
 }
 
+fn nome(agente: &str) -> &'static str {
+    STRUMENTI.iter().find(|s| s.chiave == agente).map_or("", |s| s.nome)
+}
+
 fn titolo(b: &Biglietto) -> String {
-    let nome = STRUMENTI.iter().find(|s| s.chiave == b.agente).map_or("", |s| s.nome);
+    let nome = nome(&b.agente);
     match b.cartella.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next() {
         Some(c) if !c.is_empty() => format!("{nome} · {c}"),
         _ => nome.to_string(),
@@ -568,7 +572,7 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
             }
             continue;
         }
-        let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
+        let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), chi: nome(&b.agente).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
         // Chi ha quel terminale davanti lo vede già da sé
         if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !davanti(&proc, b.pid) {
             annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f);
@@ -579,8 +583,11 @@ fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>, d
     crate::t3::pubblica(data, lavori, e_di_qui);
 }
 
+/// Si sta guardando proprio lui? Nel Terminale di Windows può essere aperta un'altra scheda.
 fn davanti(proc: &Processi, pid: u32) -> bool {
-    finestra_di(proc, pid).is_some_and(|h| h == unsafe { GetForegroundWindow() })
+    finestra_di(proc, pid).is_some_and(|h| {
+        h == unsafe { GetForegroundWindow() } && (!schede::e_terminale(h) || schede::titolo_console(pid).is_none_or(|t| t == schede::titolo(h)))
+    })
 }
 
 pub fn e_di_qui(thread: &str) -> bool {
@@ -597,15 +604,170 @@ pub fn vai(thread: &str, data: &SharedData) {
     crate::sveglia();
     let Some((p, b)) = trovato else { return };
     let _ = std::fs::remove_file(p);
-    if let Some(h) = finestra_di(&Processi::adesso(), b.pid) {
-        unsafe {
-            if IsIconic(h).as_bool() {
-                let _ = ShowWindow(h, SW_RESTORE);
+    let Some(h) = finestra_di(&Processi::adesso(), b.pid) else { return };
+    porta_davanti(h);
+    if schede::e_terminale(h) {
+        // Per trovare la scheda può volerci un attimo: intanto la finestra c'è
+        let questa = h.0 as isize;
+        std::thread::spawn(move || {
+            if let Some(vera) = schede::scegli(b.pid).filter(|v| *v != questa) {
+                porta_davanti(HWND(vera as *mut _));
             }
-            let _ = SetForegroundWindow(h);
+        });
+    }
+}
+
+/// Porta davanti la finestra di un programma già aperto. Chi riceve un collegamento cambia pagina ma spesso resta
+/// dietro: il permesso di passare davanti ce l'ha chi ha avuto il clic, cioè il notch.
+pub fn porta_davanti_programma(exe: &str) {
+    unsafe extern "system" fn ognuna(h: HWND, l: LPARAM) -> BOOL {
+        let (exe, trovata) = &mut *(l.0 as *mut (&str, Option<HWND>));
+        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).map_or(true, |o| o.is_invalid()) && GetWindowTextLengthW(h) > 0 {
+            let mut p = 0;
+            GetWindowThreadProcessId(h, Some(&mut p));
+            if crate::gioco::percorso_processo(p).is_some_and(|q| q.eq_ignore_ascii_case(exe)) {
+                *trovata = Some(h);
+                return BOOL(0);
+            }
+        }
+        TRUE
+    }
+    let mut c: (&str, Option<HWND>) = (exe, None);
+    unsafe {
+        let _ = EnumWindows(Some(ognuna), LPARAM(&mut c as *mut _ as isize));
+    }
+    if let Some(h) = c.1 {
+        porta_davanti(h);
+    }
+}
+
+fn porta_davanti(h: HWND) {
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        let _ = SetForegroundWindow(h);
+    }
+}
+
+/// Il Terminale di Windows ha tante schede in una finestra sola, e non dice quale programma sta in quale.
+/// Quello che le lega è il titolo: ogni console ha il suo, e la scheda lo ripete.
+mod schede {
+    use super::*;
+    use windows::core::VARIANT;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+    use windows::Win32::System::Console::{AttachConsole, FreeConsole, GetConsoleTitleW, SetConsoleCtrlHandler, SetConsoleTitleW};
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern, TreeScope_Descendants, UIA_ControlTypePropertyId,
+        UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+
+    /// Alla console di un altro ci si attacca uno alla volta.
+    static CONSOLE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub fn e_terminale(h: HWND) -> bool {
+        let mut c = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut c) } as usize;
+        String::from_utf16_lossy(&c[..n]) == TERMINALE
+    }
+
+    pub fn titolo(h: HWND) -> String {
+        let mut c = [0u16; 512];
+        let n = unsafe { GetWindowTextW(h, &mut c) }.max(0) as usize;
+        String::from_utf16_lossy(&c[..n])
+    }
+
+    fn nella_console<T>(pid: u32, f: impl FnOnce() -> T) -> Option<T> {
+        let _uno = CONSOLE.lock().ok()?;
+        unsafe {
+            AttachConsole(pid).ok()?;
+            // Un Ctrl+C dato lì in questo istante non deve chiudere il notch
+            let _ = SetConsoleCtrlHandler(None, true);
+            let r = f();
+            let _ = FreeConsole();
+            let _ = SetConsoleCtrlHandler(None, false);
+            Some(r)
+        }
+    }
+
+    fn leggi() -> String {
+        let mut c = [0u16; 512];
+        let n = unsafe { GetConsoleTitleW(&mut c) } as usize;
+        String::from_utf16_lossy(&c[..n.min(c.len())])
+    }
+
+    pub fn titolo_console(pid: u32) -> Option<String> {
+        nella_console(pid, leggi).filter(|t| !t.is_empty())
+    }
+
+    fn tutte(ui: &IUIAutomation) -> Vec<(isize, String, IUIAutomationElement)> {
+        unsafe extern "system" fn ognuna(h: HWND, l: LPARAM) -> BOOL {
+            if IsWindowVisible(h).as_bool() && e_terminale(h) {
+                (*(l.0 as *mut Vec<HWND>)).push(h);
+            }
+            TRUE
+        }
+        let (mut finestre, mut v) = (Vec::<HWND>::new(), Vec::new());
+        unsafe {
+            let _ = EnumWindows(Some(ognuna), LPARAM(&mut finestre as *mut _ as isize));
+            let Ok(e_scheda) = ui.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_TabItemControlTypeId.0)) else { return v };
+            for h in finestre {
+                let Ok(l) = ui.ElementFromHandle(h).and_then(|e| e.FindAll(TreeScope_Descendants, &e_scheda)) else { continue };
+                for i in 0..l.Length().unwrap_or(0) {
+                    if let Ok(e) = l.GetElement(i) {
+                        v.push((h.0 as isize, e.CurrentName().map(|n| n.to_string()).unwrap_or_default(), e));
+                    }
+                }
+            }
+        }
+        v
+    }
+
+    /// Mostra la scheda in cui gira quel processo e dice in quale finestra sta.
+    pub fn scegli(pid: u32) -> Option<isize> {
+        unsafe {
+            let com = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let r = (|| {
+                let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+                let t = titolo_console(pid)?;
+                let mut trovate: Vec<_> = tutte(&ui).into_iter().filter(|s| s.1 == t).collect();
+                if trovate.len() != 1 {
+                    // Due schede con lo stesso titolo, o un titolo che gira: per un istante gliene si dà uno unico
+                    let segno = format!("{t} · {pid}");
+                    let w: Vec<u16> = segno.encode_utf16().chain([0]).collect();
+                    trovate = nella_console(pid, || {
+                        let _ = SetConsoleTitleW(windows::core::PCWSTR(w.as_ptr()));
+                        let mut v = Vec::new();
+                        for _ in 0..8 {
+                            std::thread::sleep(Duration::from_millis(50));
+                            v = tutte(&ui).into_iter().filter(|s| s.1 == segno).collect();
+                            if !v.is_empty() {
+                                break;
+                            }
+                        }
+                        // Se nel frattempo l'agente ne ha scritto uno suo, vale quello
+                        if leggi() == segno {
+                            let w: Vec<u16> = t.encode_utf16().chain([0]).collect();
+                            let _ = SetConsoleTitleW(windows::core::PCWSTR(w.as_ptr()));
+                        }
+                        v
+                    })?;
+                }
+                let (h, _, e) = trovate.into_iter().next()?;
+                e.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).ok()?.Select().ok()?;
+                Some(h)
+            })();
+            if com {
+                CoUninitialize();
+            }
+            r
         }
     }
 }
+
+/// La classe delle finestre del Terminale di Windows.
+const TERMINALE: &str = "CASCADIA_HOSTING_WINDOW_CLASS";
 
 /// La finestra in cui sta girando un processo: del primo antenato che ne ha una, altrimenti Terminale di Windows.
 fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
@@ -615,10 +777,9 @@ fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
     unsafe extern "system" fn ognuna(h: HWND, l: LPARAM) -> BOOL {
         let v = &mut *(l.0 as *mut Vec<(HWND, u32, bool)>);
         if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).map_or(true, |o| o.is_invalid()) && GetWindowTextLengthW(h) > 0 {
-            let (mut p, mut c) = (0, [0u16; 64]);
+            let mut p = 0;
             GetWindowThreadProcessId(h, Some(&mut p));
-            let n = GetClassNameW(h, &mut c) as usize;
-            v.push((h, p, String::from_utf16_lossy(&c[..n]) == "CASCADIA_HOSTING_WINDOW_CLASS"));
+            v.push((h, p, schede::e_terminale(h)));
         }
         TRUE
     }
