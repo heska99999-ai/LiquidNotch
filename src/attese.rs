@@ -1,0 +1,791 @@
+//! Gli agenti che si usano nel terminale: quando uno si ferma a chiedere un sì, il notch lo sa.
+//!
+//! Ogni agente sa avviare un programma quando sta per chiedere un permesso. Chi accende il collegamento nelle
+//! impostazioni gli fa avviare questo stesso eseguibile con `--agente`: scrive un biglietto in una cartella ed
+//! esce subito, senza rispondere al posto di nessuno. Il notch legge i biglietti e li mostra come le attese di T3 Code.
+//!
+//! Quasi nessun agente avvisa quando si risponde. L'attesa finisce al primo di questi segni: il diario della
+//! sessione è cresciuto, l'agente ha fatto partire un comando, è arrivato un altro messaggio, l'agente si è chiuso.
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use windows::Win32::Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, TRUE};
+use windows::Win32::Storage::FileSystem::{GetFileType, FILE_TYPE_PIPE};
+use windows::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+    SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
+};
+
+use crate::eventi::{annuncia, Tipo};
+use crate::lingua::tr;
+use crate::state::SharedData;
+use crate::t3::Lavoro;
+
+/// Così cominciano i numeri delle conversazioni che vengono da qui, per distinguerle da quelle di T3 Code.
+const PREFISSO: &str = "cli:";
+const OPZIONE: &str = "--agente";
+
+// ── Chi si può collegare ─────────────────────────────────────────────────────
+
+/// Come l'agente avvia il programma.
+#[derive(Clone, Copy, PartialEq)]
+enum Forma {
+    /// Direttamente, senza una shell in mezzo
+    Diretta,
+    /// Con la shell dell'utente, che può essere cmd o PowerShell: la riga deve andare bene a tutt'e due
+    Riga,
+    /// Sempre con PowerShell
+    PowerShell,
+}
+
+enum Modo {
+    /// Voci da aggiungere al file delle impostazioni dell'agente: evento, filtro, cosa dire al notch
+    Voci(Forma, &'static [(&'static str, Option<&'static str>, &'static str)]),
+    /// Un file tutto nostro, nella cartella dei ganci
+    Ganci(&'static [(&'static str, Option<&'static str>, &'static str)]),
+    /// Un file tutto nostro, nella cartella dei plugin
+    Plugin,
+}
+
+pub struct Strumento {
+    chiave: &'static str,
+    pub nome: &'static str,
+    /// Variabile che sposta la cartella, cartella di solito, file da scrivere
+    variabile: &'static str,
+    cartella: &'static str,
+    file: &'static str,
+    modo: Modo,
+}
+
+pub const STRUMENTI: [Strumento; 7] = [
+    Strumento {
+        chiave: "claude", nome: "Claude Code", variabile: "CLAUDE_CONFIG_DIR", cartella: ".claude", file: "settings.json",
+        modo: Modo::Voci(Forma::Diretta, &[("PermissionRequest", None, "chiede"), ("UserPromptSubmit", None, "fine"), ("Stop", None, "fine")]),
+    },
+    Strumento {
+        chiave: "codex", nome: "Codex", variabile: "CODEX_HOME", cartella: ".codex", file: "hooks.json",
+        modo: Modo::Voci(Forma::Riga, &[("PermissionRequest", None, "chiede"), ("UserPromptSubmit", None, "fine"), ("Stop", None, "fine")]),
+    },
+    Strumento {
+        chiave: "gemini", nome: "Gemini CLI", variabile: "", cartella: ".gemini", file: "settings.json",
+        modo: Modo::Voci(Forma::PowerShell, &[("Notification", None, "chiede"), ("BeforeAgent", None, "fine"), ("AfterAgent", None, "fine")]),
+    },
+    Strumento {
+        chiave: "copilot", nome: "Copilot CLI", variabile: "COPILOT_HOME", cartella: ".copilot", file: "hooks/liquidnotch.json",
+        modo: Modo::Ganci(&[("notification", Some("permission_prompt|elicitation_dialog"), "chiede"), ("userPromptSubmitted", None, "fine"), ("agentStop", None, "fine")]),
+    },
+    Strumento { chiave: "opencode", nome: "OpenCode", variabile: "XDG_CONFIG_HOME", cartella: ".config/opencode", file: "plugin/liquidnotch.js", modo: Modo::Plugin },
+    Strumento { chiave: "kilo", nome: "Kilo Code CLI", variabile: "XDG_CONFIG_HOME", cartella: ".config/kilo", file: "plugin/liquidnotch.js", modo: Modo::Plugin },
+    Strumento {
+        chiave: "qwen", nome: "Qwen Code", variabile: "", cartella: ".qwen", file: "settings.json",
+        modo: Modo::Voci(Forma::Diretta, &[("Notification", Some("permission_prompt"), "chiede"), ("UserPromptSubmit", None, "fine"), ("Stop", None, "fine")]),
+    },
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Stato {
+    Spento,
+    Acceso,
+    /// Il suo file c'è ma non si capisce: non lo si tocca
+    Illeggibile,
+}
+
+fn variabile(nome: &str) -> Option<PathBuf> {
+    std::env::var_os(nome).filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+impl Strumento {
+    fn casa(&self) -> Option<PathBuf> {
+        match variabile(self.variabile).filter(|_| !self.variabile.is_empty()) {
+            // Quella di XDG contiene le cartelle di tutti
+            Some(d) if self.variabile == "XDG_CONFIG_HOME" => Some(d.join(self.chiave)),
+            Some(d) => Some(d),
+            None => Some(variabile("USERPROFILE")?.join(self.cartella)),
+        }
+    }
+
+    pub fn presente(&self) -> bool {
+        self.casa().is_some_and(|d| d.is_dir())
+    }
+
+    pub fn stato(&self) -> Stato {
+        let Some(p) = self.casa().map(|d| d.join(self.file)) else { return Stato::Spento };
+        let Ok(byte) = std::fs::read(&p) else { return if p.exists() { Stato::Illeggibile } else { Stato::Spento } };
+        match self.modo {
+            Modo::Voci(..) => match leggi_json(&byte) {
+                Some(v) if ha_voci(&v, self.chiave) => Stato::Acceso,
+                Some(_) => Stato::Spento,
+                None => Stato::Illeggibile,
+            },
+            _ => Stato::Acceso,
+        }
+    }
+
+    /// Accende o spegne il collegamento. In caso di dubbio lascia tutto com'è e dice di no.
+    pub fn collega(&self, si: bool) -> bool {
+        let (Some(casa), Some(exe)) = (self.casa().filter(|d| d.is_dir()), questo_programma()) else { return false };
+        self.scrivi(&casa.join(self.file), &exe, si).is_some()
+    }
+
+    fn scrivi(&self, p: &Path, exe: &str, si: bool) -> Option<()> {
+        match self.modo {
+            Modo::Voci(forma, eventi) => {
+                let prima = match std::fs::read(p) {
+                    Ok(b) => Some(b),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(_) => return None,
+                };
+                let mut v = match &prima {
+                    Some(b) => leggi_json(b)?,
+                    None => json!({}),
+                };
+                let originale = v.clone();
+                togli_voci(&mut v, self.chiave);
+                if si {
+                    metti_voci(&mut v, eventi, |evento| gancio_per(forma, self.chiave, exe, evento))?;
+                }
+                if v == originale {
+                    return Some(());
+                }
+                if prima.is_some() && !ha_voci(&originale, self.chiave) {
+                    // Una copia di com'era prima di metterci mano
+                    std::fs::copy(p, accanto(p, "prima-di-liquidnotch")).ok()?;
+                }
+                sostituisci(p, serde_json::to_string_pretty(&v).ok()? + "\n")
+            }
+            Modo::Ganci(eventi) if si => {
+                let mut ganci = Map::new();
+                for (nome, filtro, dico) in eventi {
+                    let mut g = json!({ "type": "command", "exec": exe, "args": [OPZIONE, self.chiave, dico], "timeoutSec": 10 });
+                    if let Some(f) = filtro {
+                        g["matcher"] = json!(f);
+                    }
+                    ganci.insert((*nome).into(), json!([g]));
+                }
+                sostituisci(p, serde_json::to_string_pretty(&json!({ "version": 1, "hooks": ganci })).ok()? + "\n")
+            }
+            Modo::Plugin if si => {
+                let js = include_str!("../risorse/attese.js").replace("\"@EXE@\"", &json!(exe).to_string()).replace("@AGENTE@", self.chiave);
+                sostituisci(p, js)
+            }
+            _ => match std::fs::remove_file(p) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => None,
+                _ => Some(()),
+            },
+        }
+    }
+}
+
+fn questo_programma() -> Option<String> {
+    Some(std::env::current_exe().ok()?.to_str()?.trim_start_matches(r"\\?\").to_string())
+}
+
+fn leggi_json(byte: &[u8]) -> Option<Value> {
+    let s = std::str::from_utf8(byte).ok()?.trim_start_matches('\u{feff}');
+    if s.trim().is_empty() {
+        return Some(json!({}));
+    }
+    serde_json::from_str::<Value>(s).ok().filter(|v| v.is_object())
+}
+
+fn accanto(p: &Path, coda: &str) -> PathBuf {
+    let mut n = p.file_name().unwrap_or_default().to_os_string();
+    n.push(".");
+    n.push(coda);
+    p.with_file_name(n)
+}
+
+/// Il file cambia tutto insieme o non cambia.
+fn sostituisci(p: &Path, testo: String) -> Option<()> {
+    // Chi tiene le impostazioni altrove, con un collegamento, non deve perderlo
+    let vero = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    std::fs::create_dir_all(vero.parent()?).ok()?;
+    if std::fs::read(&vero).is_ok_and(|b| b == testo.as_bytes()) {
+        return Some(());
+    }
+    let tmp = accanto(&vero, "liquidnotch-tmp");
+    let fatto = std::fs::write(&tmp, &testo).and_then(|_| std::fs::rename(&tmp, &vero));
+    if fatto.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    fatto.ok()
+}
+
+/// Una voce per l'agente. Le barre dritte vanno bene a Windows e a qualunque shell.
+fn gancio_per(forma: Forma, chiave: &str, exe: &str, dico: &str) -> Value {
+    match forma {
+        Forma::Diretta => {
+            let mut g = json!({ "type": "command", "command": exe.replace('\\', "/"), "args": [OPZIONE, chiave, dico] });
+            if chiave == "claude" {
+                g["async"] = json!(true);
+            }
+            g
+        }
+        Forma::Riga => json!({ "type": "command", "command": format!("cmd /d /c \"{exe}\" {OPZIONE} {chiave} {dico}"), "timeout": 10 }),
+        Forma::PowerShell => {
+            json!({ "type": "command", "command": format!("& '{}' {OPZIONE} {chiave} {dico} | Out-Null", exe.replace('\'', "''")) })
+        }
+    }
+}
+
+fn nostro(g: &Value, chiave: &str) -> bool {
+    let args = g["args"].as_array().is_some_and(|a| a.len() == 3 && a[0] == OPZIONE && a[1] == chiave);
+    args || g["command"].as_str().is_some_and(|c| c.contains(&format!(" {OPZIONE} {chiave} ")))
+}
+
+fn ha_voci(v: &Value, chiave: &str) -> bool {
+    v["hooks"].as_object().is_some_and(|h| {
+        h.values().filter_map(Value::as_array).flatten().filter_map(|g| g["hooks"].as_array()).flatten().any(|g| nostro(g, chiave))
+    })
+}
+
+/// Toglie le nostre voci, e i contenitori che restano vuoti per averle tolte.
+fn togli_voci(v: &mut Value, chiave: &str) {
+    if !ha_voci(v, chiave) {
+        return;
+    }
+    let Some(h) = v["hooks"].as_object_mut() else { return };
+    h.retain(|_, gruppi| {
+        let Some(gruppi) = gruppi.as_array_mut() else { return true };
+        let prima = gruppi.len();
+        gruppi.retain_mut(|g| {
+            let Some(l) = g.get_mut("hooks").and_then(Value::as_array_mut) else { return true };
+            let n = l.len();
+            l.retain(|x| !nostro(x, chiave));
+            l.len() == n || !l.is_empty()
+        });
+        gruppi.len() == prima || !gruppi.is_empty()
+    });
+    if h.is_empty() {
+        if let Some(o) = v.as_object_mut() {
+            o.remove("hooks");
+        }
+    }
+}
+
+fn metti_voci(v: &mut Value, eventi: &[(&str, Option<&str>, &str)], gancio: impl Fn(&str) -> Value) -> Option<()> {
+    let h = v.as_object_mut()?.entry("hooks").or_insert_with(|| json!({})).as_object_mut()?;
+    for (nome, filtro, dico) in eventi {
+        let mut gruppo = json!({ "hooks": [gancio(dico)] });
+        if let Some(f) = filtro {
+            gruppo["matcher"] = json!(f);
+        }
+        h.entry(*nome).or_insert_with(|| json!([])).as_array_mut()?.push(gruppo);
+    }
+    Some(())
+}
+
+/// Il programma è stato spostato: chi era collegato deve trovarlo dov'è adesso.
+fn aggiorna_percorsi() {
+    for s in STRUMENTI.iter().filter(|s| s.presente() && s.stato() == Stato::Acceso) {
+        s.collega(true);
+    }
+}
+
+// ── Dalla parte dell'agente ──────────────────────────────────────────────────
+
+/// Il biglietto lasciato da un agente che aspetta.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Biglietto {
+    agente: String,
+    cartella: String,
+    diario: Option<PathBuf>,
+    /// L'agente, e quando è partito: i numeri dei processi si riusano. 0 se non si è trovato
+    pid: u32,
+    nato: u64,
+    /// Millisecondi dal 1970
+    inizio: u64,
+}
+
+fn cassetta() -> Option<PathBuf> {
+    Some(variabile("LOCALAPPDATA")?.join("LiquidNotch").join("attese"))
+}
+
+/// Chiamato da un agente? Allora si fa quello che chiede e il notch non si apre.
+pub fn chiamato() -> bool {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    match a.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [OPZIONE, agente, dico] => {
+            let _ = gancio(agente, dico, &da_stdin(Duration::from_millis(1500)));
+            true
+        }
+        [OPZIONE, ..] => true,
+        // Le versioni vecchie di Claude Code non passano le opzioni: si riconoscono da quello che scrivono
+        [] if unsafe { GetStdHandle(STD_INPUT_HANDLE).is_ok_and(|h| !h.is_invalid() && GetFileType(h) == FILE_TYPE_PIPE) } => {
+            let v = da_stdin(Duration::from_millis(400));
+            let Some(evento) = v["hook_event_name"].as_str() else { return false };
+            let _ = gancio("claude", if evento == "PermissionRequest" { "chiede" } else { "fine" }, &v);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Quello che racconta l'agente. Se non chiude mai, non si resta qui ad aspettarlo.
+fn da_stdin(quanto: Duration) -> Value {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = std::io::stdin().lock().take(32 << 20).read_to_end(&mut b);
+        let _ = tx.send(serde_json::from_slice(&b).unwrap_or(Value::Null));
+    });
+    rx.recv_timeout(quanto).unwrap_or(Value::Null)
+}
+
+fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
+    let s = STRUMENTI.iter().find(|s| s.chiave == agente)?;
+    let campo = |nomi: &[&str]| nomi.iter().find_map(|n| v[*n].as_str()).filter(|x| !x.is_empty()).map(String::from);
+    let ambiente = |n: &str| std::env::var(n).ok().filter(|x| !x.is_empty());
+    let sessione = campo(&["session_id", "sessionId"]).or_else(|| ambiente("GEMINI_SESSION_ID").filter(|_| agente == "gemini")).unwrap_or_default();
+    let sotto = campo(&["agent_id"]).unwrap_or_default();
+    let p = cassetta()?.join(format!("{agente}-{:016x}.json", impronta(&format!("{sessione}|{sotto}"))));
+    if dico != "chiede" {
+        return std::fs::remove_file(p).ok();
+    }
+    let proc = Processi::adesso();
+    let antenati = proc.antenati(std::process::id());
+    // T3 Code usa gli stessi agenti, e le sue attese il notch le conosce già
+    if crate::t3::motore().is_some_and(|m| antenati.contains(&m)) {
+        return None;
+    }
+    let pid = antenati.iter().copied().find(|p| proc.nome(*p).is_some_and(|n| !e_shell(n))).unwrap_or(0);
+    let b = Biglietto {
+        agente: agente.into(),
+        cartella: campo(&["cwd"]).or_else(|| ambiente("GEMINI_CWD")).unwrap_or_default(),
+        diario: diario(s, &sessione, &sotto, campo(&["transcript_path"])),
+        pid,
+        nato: nascita(pid).unwrap_or(0),
+        inizio: adesso_ms(),
+    };
+    std::fs::create_dir_all(p.parent()?).ok()?;
+    // Il suo numero nel nome: due agenti possono scrivere insieme
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_string(&b).ok()?).ok()?;
+    std::fs::rename(&tmp, &p).ok()
+}
+
+/// Dove l'agente scrive quello che succede in quella sessione.
+fn diario(s: &Strumento, sessione: &str, sotto: &str, detto: Option<String>) -> Option<PathBuf> {
+    let semplice = |x: &str| !x.is_empty() && x.chars().all(|c| c.is_ascii_alphanumeric() || "-_".contains(c));
+    match s.chiave {
+        // Un aiutante di Claude Code ne ha uno suo
+        "claude" if semplice(sotto) => Some(PathBuf::from(detto?).with_extension("").join("subagents").join(format!("agent-{sotto}.jsonl"))),
+        "copilot" if semplice(sessione) => Some(s.casa()?.join("session-state").join(sessione).join("events.jsonl")),
+        _ => detto.map(PathBuf::from),
+    }
+}
+
+fn impronta(s: &str) -> u64 {
+    s.bytes().fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+}
+
+fn adesso_ms() -> u64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64)
+}
+
+// ── Processi ─────────────────────────────────────────────────────────────────
+
+struct Processi(HashMap<u32, (u32, String)>);
+
+impl Processi {
+    fn adesso() -> Self {
+        let mut m = HashMap::new();
+        unsafe {
+            if let Ok(h) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+                let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+                let mut c = Process32FirstW(h, &mut e).is_ok();
+                while c {
+                    let n = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+                    m.insert(e.th32ProcessID, (e.th32ParentProcessID, String::from_utf16_lossy(&e.szExeFile[..n]).to_lowercase()));
+                    c = Process32NextW(h, &mut e).is_ok();
+                }
+                let _ = CloseHandle(h);
+            }
+        }
+        Self(m)
+    }
+
+    fn nome(&self, pid: u32) -> Option<&str> {
+        self.0.get(&pid).map(|p| p.1.as_str())
+    }
+
+    /// Chi ha avviato chi, dal più vicino. Un padre nato dopo il figlio è un altro processo con lo stesso numero.
+    fn antenati(&self, pid: u32) -> Vec<u32> {
+        let (mut v, mut p) = (Vec::new(), pid);
+        while let Some((padre, _)) = self.0.get(&p) {
+            let giovane = matches!((nascita(*padre), nascita(p)), (Some(a), Some(b)) if a > b);
+            if *padre == 0 || v.contains(padre) || !self.0.contains_key(padre) || giovane {
+                break;
+            }
+            v.push(*padre);
+            p = *padre;
+        }
+        v
+    }
+
+    fn figli(&self, pid: u32) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().filter(move |(_, (p, n))| *p == pid && n != "conhost.exe").map(|(f, _)| *f)
+    }
+}
+
+fn e_shell(nome: &str) -> bool {
+    ["cmd.exe", "powershell.exe", "pwsh.exe", "bash.exe", "sh.exe", "conhost.exe"].contains(&nome)
+}
+
+/// Quando è partito un processo, se è ancora vivo.
+fn nascita(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let (mut c, mut e, mut k, mut u) = <(FILETIME, FILETIME, FILETIME, FILETIME)>::default();
+        let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok();
+        let _ = CloseHandle(h);
+        // Chi è finito ma non ancora dimenticato ha un'ora di uscita
+        (ok && e.dwHighDateTime == 0).then_some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+    }
+}
+
+/// L'ora di Windows (decimi di microsecondo dal 1601) in millisecondi dal 1970.
+fn in_ms(t: u64) -> u64 {
+    (t / 10_000).saturating_sub(11_644_473_600_000)
+}
+
+// ── Dalla parte del notch ────────────────────────────────────────────────────
+
+/// Prima di questo il diario può ancora muoversi per conto suo: ci sta finendo la domanda.
+const ASSESTA: u64 = 1500;
+/// Un comando che dura almeno tanto vuol dire che l'agente ha ripreso. Suoni e notifiche durano meno.
+const RIPRESO: Duration = Duration::from_secs(4);
+
+#[derive(Default)]
+struct Ricordo {
+    base: Option<u64>,
+    figli: HashMap<u32, Instant>,
+}
+
+impl Ricordo {
+    /// Il diario è cresciuto da quando ha finito di scrivere la domanda?
+    fn mosso(&mut self, eta: u64, dim: Option<u64>) -> bool {
+        match (self.base, dim) {
+            (Some(b), Some(d)) => d != b,
+            (None, Some(d)) if eta >= ASSESTA => {
+                self.base = Some(d);
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// `nuovi`: i processi avviati dall'agente dopo la domanda.
+    fn riparte(&mut self, nuovi: &[u32], ora: Instant) -> bool {
+        self.figli.retain(|p, _| nuovi.contains(p));
+        nuovi.iter().any(|p| ora.duration_since(*self.figli.entry(*p).or_insert(ora)) >= RIPRESO)
+    }
+}
+
+fn leggi_cassetta(d: &Path) -> Vec<(PathBuf, Biglietto)> {
+    let mut v: Vec<(PathBuf, Biglietto)> = std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| Some((p.clone(), serde_json::from_slice(&std::fs::read(&p).ok()?).ok()?)))
+        .collect();
+    v.sort_by_key(|(_, b)| b.inizio);
+    v
+}
+
+fn finita(b: &Biglietto, r: &mut Ricordo, proc: &Processi, ora_ms: u64) -> bool {
+    let eta = ora_ms.saturating_sub(b.inizio);
+    if b.pid == 0 {
+        if eta > 3_600_000 {
+            return true;
+        }
+    } else if nascita(b.pid) != Some(b.nato) {
+        return true;
+    }
+    let dim = b.diario.as_ref().and_then(|p| std::fs::metadata(p).ok()).map(|m| m.len());
+    if r.mosso(eta, dim) {
+        return true;
+    }
+    let nuovi: Vec<u32> = proc.figli(b.pid).filter(|_| b.pid != 0).filter(|f| nascita(*f).is_some_and(|n| in_ms(n) > b.inizio + 1000)).collect();
+    // Questi dicono da soli quando si risponde
+    !matches!(b.agente.as_str(), "opencode" | "kilo") && r.riparte(&nuovi, Instant::now())
+}
+
+fn filo(p: &Path, b: &Biglietto) -> String {
+    format!("{PREFISSO}{}:{}", p.file_stem().unwrap_or_default().to_string_lossy(), b.inizio)
+}
+
+fn titolo(b: &Biglietto) -> String {
+    let nome = STRUMENTI.iter().find(|s| s.chiave == b.agente).map_or("", |s| s.nome);
+    match b.cartella.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next() {
+        Some(c) if !c.is_empty() => format!("{nome} · {c}"),
+        _ => nome.to_string(),
+    }
+}
+
+pub fn avvia(data: SharedData) {
+    std::thread::spawn(move || {
+        aggiorna_percorsi();
+        let Some(dir) = cassetta() else { return };
+        let mut ricordi = HashMap::new();
+        loop {
+            std::thread::sleep(Duration::from_millis(900));
+            giro(&data, &dir, &mut ricordi);
+        }
+    });
+}
+
+/// Legge i biglietti, butta quelli a cui si è risposto e mostra gli altri.
+fn giro(data: &SharedData, dir: &Path, ricordi: &mut HashMap<String, Ricordo>) {
+    let biglietti = leggi_cassetta(dir);
+    if biglietti.is_empty() && ricordi.is_empty() {
+        return;
+    }
+    let (proc, ora) = (Processi::adesso(), adesso_ms());
+    let mut lavori = Vec::new();
+    for (p, b) in &biglietti {
+        let f = filo(p, b);
+        let nuovo = !ricordi.contains_key(&f);
+        if finita(b, ricordi.entry(f.clone()).or_default(), &proc, ora) {
+            // Nel frattempo può averne lasciato uno nuovo
+            if leggi_cassetta(dir).iter().any(|(q, n)| q == p && n == b) {
+                let _ = std::fs::remove_file(p);
+            }
+            continue;
+        }
+        let l = Lavoro { thread: f.as_str().into(), titolo: titolo(b).into(), inizio: (b.inizio / 1000) as i64, aspetta: true };
+        // Chi ha quel terminale davanti lo vede già da sé
+        if nuovo && ora.saturating_sub(b.inizio) < 60_000 && !finestra_di(&proc, b.pid).is_some_and(|h| h == unsafe { GetForegroundWindow() }) {
+            annuncia(data, Tipo::T3Aspetta, &*l.titolo, tr("Aspetta una tua risposta"), f);
+        }
+        lavori.push(l);
+    }
+    ricordi.retain(|f, _| lavori.iter().any(|l| *l.thread == **f));
+    crate::t3::pubblica(data, lavori, e_di_qui);
+}
+
+pub fn e_di_qui(thread: &str) -> bool {
+    thread.starts_with(PREFISSO)
+}
+
+/// Un clic sull'attesa: porta davanti il suo terminale. Vuol dire anche che la si è vista, quindi la luce si spegne.
+pub fn vai(thread: &str, data: &SharedData) {
+    let Some(dir) = cassetta() else { return };
+    let trovato = leggi_cassetta(&dir).into_iter().find(|(p, b)| filo(p, b) == thread);
+    if let Ok(mut g) = data.lock() {
+        g.t3.retain(|l| *l.thread != *thread);
+    }
+    crate::sveglia();
+    let Some((p, b)) = trovato else { return };
+    let _ = std::fs::remove_file(p);
+    if let Some(h) = finestra_di(&Processi::adesso(), b.pid) {
+        unsafe {
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(h);
+        }
+    }
+}
+
+/// La finestra in cui sta girando un processo: del primo antenato che ne ha una, altrimenti Terminale di Windows.
+fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
+    if pid == 0 {
+        return None;
+    }
+    unsafe extern "system" fn ognuna(h: HWND, l: LPARAM) -> BOOL {
+        let v = &mut *(l.0 as *mut Vec<(HWND, u32, bool)>);
+        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).map_or(true, |o| o.is_invalid()) && GetWindowTextLengthW(h) > 0 {
+            let (mut p, mut c) = (0, [0u16; 64]);
+            GetWindowThreadProcessId(h, Some(&mut p));
+            let n = GetClassNameW(h, &mut c) as usize;
+            v.push((h, p, String::from_utf16_lossy(&c[..n]) == "CASCADIA_HOSTING_WINDOW_CLASS"));
+        }
+        TRUE
+    }
+    let mut v: Vec<(HWND, u32, bool)> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(ognuna), LPARAM(&mut v as *mut _ as isize));
+    }
+    // Il desktop ha avviato tutti, ma non è di nessuno
+    std::iter::once(pid).chain(proc.antenati(pid)).take_while(|p| proc.nome(*p) != Some("explorer.exe"))
+        .find_map(|p| v.iter().find(|w| w.1 == p))
+        .or_else(|| v.iter().find(|w| w.2))
+        .map(|w| w.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXE: &str = r"C:\Program Files\L'app\LiquidNotch.exe";
+
+    fn strumento(chiave: &str) -> &'static Strumento {
+        STRUMENTI.iter().find(|s| s.chiave == chiave).unwrap()
+    }
+
+    fn prova(nome: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("liquidnotch-attese-{nome}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn collegarsi_e_staccarsi_lascia_tutto_com_era() {
+        let d = prova("voci");
+        let p = d.join("settings.json");
+        let suo = "{\n  \"zeta\": 1,\n  \"hooks\": {\n    \"Stop\": [\n      {\n        \"hooks\": [\n          {\n            \"type\": \"command\",\n            \"command\": \"suona.exe\"\n          }\n        ]\n      }\n    ]\n  },\n  \"alfa\": \"è\"\n}\n";
+        for s in STRUMENTI.iter().filter(|s| matches!(s.modo, Modo::Voci(..))) {
+            std::fs::write(&p, suo).unwrap();
+            s.scrivi(&p, EXE, true).unwrap();
+            let v = leggi_json(&std::fs::read(&p).unwrap()).unwrap();
+            assert!(ha_voci(&v, s.chiave), "{}", s.nome);
+            assert_eq!(v["hooks"].to_string().matches("suona.exe").count(), 1, "{}", s.nome);
+            // Due volte non raddoppia, e con il programma altrove cambia solo il percorso
+            let una = std::fs::read(&p).unwrap();
+            s.scrivi(&p, EXE, true).unwrap();
+            assert_eq!(std::fs::read(&p).unwrap(), una);
+            s.scrivi(&p, r"D:\qui.exe", true).unwrap();
+            let v = leggi_json(&std::fs::read(&p).unwrap()).unwrap();
+            assert!(!v.to_string().contains("Program Files") && v.to_string().contains("qui.exe"));
+            // Tolto, il file è identico a prima: stesso ordine, stesse voci sue
+            s.scrivi(&p, EXE, false).unwrap();
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), suo, "{}", s.nome);
+            assert_eq!(std::fs::read_to_string(accanto(&p, "prima-di-liquidnotch")).unwrap(), suo);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn un_file_che_non_si_capisce_non_si_tocca() {
+        let d = prova("rotto");
+        let p = d.join("settings.json");
+        for testo in ["{ // commento\n \"a\": 1 }", "{\"a\":", "[1]", "{\"hooks\": 3}", "{\"hooks\": {\"Stop\": {}, \"Notification\": {}, \"PermissionRequest\": {}}}"] {
+            for s in STRUMENTI.iter().filter(|s| matches!(s.modo, Modo::Voci(..))) {
+                std::fs::write(&p, testo).unwrap();
+                assert!(s.scrivi(&p, EXE, true).is_none(), "{testo}");
+                assert_eq!(std::fs::read_to_string(&p).unwrap(), testo);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn i_file_tutti_nostri_vanno_e_vengono() {
+        let d = prova("nostri");
+        for s in STRUMENTI.iter().filter(|s| !matches!(s.modo, Modo::Voci(..))) {
+            let p = d.join(s.chiave).join(s.file);
+            s.scrivi(&p, EXE, true).unwrap();
+            let t = std::fs::read_to_string(&p).unwrap();
+            assert!(t.contains(r"C:\\Program Files\\L'app\\LiquidNotch.exe") && t.contains(s.chiave) && !t.contains('@'), "{t}");
+            s.scrivi(&p, EXE, false).unwrap();
+            assert!(!p.exists());
+            s.scrivi(&p, EXE, false).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn la_riga_di_comando_giusta_per_ogni_shell() {
+        let c = |f| gancio_per(f, "x", EXE, "chiede");
+        assert_eq!(c(Forma::Diretta)["command"], "C:/Program Files/L'app/LiquidNotch.exe");
+        assert_eq!(c(Forma::Riga)["command"], r#"cmd /d /c "C:\Program Files\L'app\LiquidNotch.exe" --agente x chiede"#);
+        assert_eq!(c(Forma::PowerShell)["command"], r"& 'C:\Program Files\L''app\LiquidNotch.exe' --agente x chiede | Out-Null");
+        assert!([Forma::Diretta, Forma::Riga, Forma::PowerShell].into_iter().all(|f| nostro(&c(f), "x") && !nostro(&c(f), "y")));
+    }
+
+    #[test]
+    fn l_attesa_finisce_quando_il_diario_si_muove() {
+        let mut r = Ricordo::default();
+        // La domanda sta ancora finendo sul diario
+        assert!(!r.mosso(300, Some(10)) && !r.mosso(900, Some(20)));
+        assert!(!r.mosso(1600, Some(30)) && !r.mosso(60_000, Some(30)));
+        // Un diario che non si legge non vuol dire niente
+        assert!(!r.mosso(61_000, None));
+        assert!(r.mosso(62_000, Some(31)));
+    }
+
+    #[test]
+    fn l_attesa_finisce_quando_parte_un_comando_vero() {
+        let (mut r, t) = (Ricordo::default(), Instant::now());
+        let s = Duration::from_secs;
+        // Un suono di due secondi non conta, nemmeno se ne parte un altro
+        assert!(!r.riparte(&[7], t) && !r.riparte(&[7], t + s(2)));
+        assert!(!r.riparte(&[8], t + s(5)) && !r.riparte(&[8], t + s(8)));
+        assert!(r.riparte(&[8], t + s(9)));
+    }
+
+    #[test]
+    fn ogni_sessione_ha_il_suo_diario() {
+        let detto = || Some(r"C:\u\.claude\projects\p\abc.jsonl".to_string());
+        assert_eq!(diario(strumento("claude"), "abc", "", detto()), detto().map(PathBuf::from));
+        assert_eq!(diario(strumento("claude"), "abc", "a1", detto()), Some(PathBuf::from(r"C:\u\.claude\projects\p\abc\subagents\agent-a1.jsonl")));
+        assert!(diario(strumento("copilot"), r"..\..\altro", "", None).is_none());
+    }
+
+    #[test]
+    fn il_titolo_dice_agente_e_cartella() {
+        let b = |c: &str| Biglietto { agente: "codex".into(), cartella: c.into(), diario: None, pid: 0, nato: 0, inizio: 0 };
+        assert_eq!([titolo(&b(r"C:\lavori\sito\")), titolo(&b("/x/api")), titolo(&b(""))], ["Codex · sito", "Codex · api", "Codex"]);
+    }
+
+    #[test]
+    fn chi_si_chiude_non_aspetta_piu() {
+        let proc = Processi::adesso();
+        let io = std::process::id();
+        let mut b = Biglietto { agente: "claude".into(), cartella: String::new(), diario: None, pid: io, nato: nascita(io).unwrap(), inizio: adesso_ms() };
+        assert!(!finita(&b, &mut Ricordo::default(), &proc, adesso_ms()));
+        // Stesso numero, altro processo
+        b.nato += 1;
+        assert!(finita(&b, &mut Ricordo::default(), &proc, adesso_ms()));
+        // Senza un processo da guardare, dopo un'ora si lascia perdere
+        b.pid = 0;
+        assert!(!finita(&b, &mut Ricordo::default(), &proc, adesso_ms()));
+        assert!(finita(&b, &mut Ricordo::default(), &proc, b.inizio + 3_600_001));
+    }
+
+    #[test]
+    fn dal_biglietto_alla_luce_e_ritorno() {
+        let d = prova("giro");
+        let (dir, diario) = (d.join("attese"), d.join("d.jsonl"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&diario, "domanda\n").unwrap();
+        let io = std::process::id();
+        let lascia = |inizio| {
+            let b = Biglietto { agente: "claude".into(), cartella: r"C:\lavori\sito".into(), diario: Some(diario.clone()), pid: io, nato: nascita(io).unwrap(), inizio };
+            std::fs::write(dir.join("claude-1.json"), serde_json::to_string(&b).unwrap()).unwrap();
+        };
+        let (data, mut ricordi) = (SharedData::default(), HashMap::new());
+        let mut passa = || {
+            giro(&data, &dir, &mut ricordi);
+            let g = data.lock().unwrap();
+            (g.t3.iter().map(|l| l.titolo.to_string()).collect::<Vec<_>>(), g.eventi.len())
+        };
+        assert_eq!(passa(), (vec![], 0));
+        // Chiesto due secondi fa: si accende e lo dice una volta sola
+        lascia(adesso_ms() - 2000);
+        assert_eq!(passa(), (vec!["Claude Code · sito".into()], 1));
+        assert_eq!(passa(), (vec!["Claude Code · sito".into()], 1));
+        // Risposto: il diario va avanti, si spegne e il biglietto sparisce
+        std::fs::write(&diario, "domanda\nrisposta\n").unwrap();
+        assert_eq!(passa(), (vec![], 1));
+        assert!(leggi_cassetta(&dir).is_empty());
+        // La stessa sessione chiede ancora: è un'attesa nuova. Poi arriva un altro messaggio e il gancio la toglie
+        lascia(adesso_ms());
+        assert_eq!(passa(), (vec!["Claude Code · sito".into()], 2));
+        std::fs::remove_file(dir.join("claude-1.json")).unwrap();
+        assert_eq!(passa(), (vec![], 2));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

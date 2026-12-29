@@ -3,6 +3,7 @@
 mod agenti;
 mod animation;
 mod appunti;
+mod attese;
 #[allow(non_snake_case)]
 mod avvisi;
 #[cfg(feature = "banco")]
@@ -1976,6 +1977,9 @@ fn main() {
         }
     }
     install_panic_logger();
+    if attese::chiamato() {
+        return;
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 

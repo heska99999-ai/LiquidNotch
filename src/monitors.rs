@@ -597,6 +597,7 @@ pub fn init_app_data() -> SharedData {
 pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
     crate::eventi::avvia(data.clone());
     crate::t3::avvia(data.clone());
+    crate::attese::avvia(data.clone());
     crate::agenti::avvia(data.clone());
     crate::parole::avvia(data.clone());
     crate::gioco::avvia(data.clone());
@@ -890,8 +891,14 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                         let (riga, n) = data.lock().map(|g| {
                             (crate::t3::da_riga(&g, id), g.notifications.items.iter().find(|i| i.id == id).cloned())
                         }).unwrap_or_default();
-                        if let Some(l) = riga.and_then(|t| crate::t3::collegamento(&t)) {
-                            shell_open(&l);
+                        match riga {
+                            Some(t) if crate::attese::e_di_qui(&t) => crate::attese::vai(&t, &data),
+                            Some(t) => {
+                                if let Some(l) = crate::t3::collegamento(&t) {
+                                    shell_open(&l);
+                                }
+                            }
+                            None => {}
                         }
                         if let Some(n) = n {
                             let _ = notif_tx.send(NotifCommand::Dismiss(id));
@@ -934,7 +941,9 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                         shell_open(&cosa);
                     }
                     BackendCommand::Apri(cosa) => {
-                        if cosa.ends_with(":\\") || cosa.starts_with("t3code://") || Some(cosa.as_str()) == crate::t3::programma() {
+                        if crate::attese::e_di_qui(&cosa) {
+                            crate::attese::vai(&cosa, &data);
+                        } else if cosa.ends_with(":\\") || cosa.starts_with("t3code://") || Some(cosa.as_str()) == crate::t3::programma() {
                             unsafe {
                                 let _ = AllowSetForegroundWindow(u32::MAX);
                             }

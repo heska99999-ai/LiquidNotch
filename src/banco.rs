@@ -591,6 +591,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
+        ("t3_terminale", false, ActiveTab::ControlCenter, None), ("t3_terminale_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None),
     ];
@@ -681,6 +682,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             }
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
+            "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],
             "t3_aspetta_notch" => d.config.style = crate::state::NotchStyle::BezelNotch,
             "t3_aspetta_aperto" => d.config.style = crate::state::NotchStyle::FloatingPill,
             _ => {}

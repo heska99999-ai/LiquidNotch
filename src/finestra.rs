@@ -23,6 +23,7 @@ use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDp
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::attese::{Stato, STRUMENTI};
 use crate::caratteri::{Caratteri, Lato, ICONA, SEGNO};
 use crate::lingua::{decimale, gradi, tf, tr, Lingua};
 use crate::renderer::{self, pt, r};
@@ -65,6 +66,8 @@ enum Fai {
     /// Cambia le impostazioni; il numero è la scelta, oppure 0 per meno e 1 per più
     Config(fn(&mut AppConfig, usize)),
     Avvio,
+    /// Collega o stacca un agente del terminale
+    Collega(u8),
     Citta,
     /// Quale agente IA tenere nella pillola: 0 il più usato, poi quelli dell'elenco
     Agente(u8),
@@ -129,6 +132,8 @@ struct Fatti {
     gpu: bool,
     temp_cpu: bool,
     t3: bool,
+    /// Gli agenti da terminale trovati su questo PC
+    terminale: Vec<(u8, crate::attese::Stato)>,
     occupata: bool,
     sicuro: bool,
     batteria: bool,
@@ -215,8 +220,8 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("timer", tr("Timer"), tr("Quanto manca, mentre corre"), Interruttore(c.bolla.timer), Config(|c, _| c.bolla.timer = !c.bolla.timer)),
                 Riga::new("tray", tr("Ripiano"), tr("Quanti file ci hai lasciato"), Interruttore(c.bolla.ripiano), Config(|c, _| c.bolla.ripiano = !c.bolla.ripiano)),
             ];
-            if f.t3 {
-                b.insert(1, Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
+            if f.t3 || !f.terminale.is_empty() {
+                b.insert(1, Riga::new("chat-circle-dots", if f.terminale.is_empty() { "T3 Code" } else { tr("Agenti IA") }, tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
             }
             let mut gruppi = vec![g("", v), g(tr("Nella bolla accanto"), b)];
             if c.in_vista.contains(&Voce::Agente) && f.agenti.len() > 1 {
@@ -276,11 +281,29 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             if f.batteria {
                 v.push(g("", vec![Riga::new("battery-high", tr("Batteria"), tr("Caricatore collegato o staccato, batteria quasi scarica"), Interruttore(c.avvisa.batteria), Config(|c, _| c.avvisa.batteria = !c.avvisa.batteria))]));
             }
-            // A chi non ha T3 Code questa riga non dice niente
+            // A chi non usa agenti queste righe non dicono niente
+            let mut ia = Vec::new();
             if f.t3 {
-                v.push(g("", vec![Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.t3), Config(|c, _| c.t3 = !c.t3)),
-                    Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(c.t3),
-                    Riga::new("robot", tr("Quota quasi finita"), tr("Quando un agente IA arriva al 90%"), Interruttore(c.avvisa.agenti), Config(|c, _| c.avvisa.agenti = !c.avvisa.agenti))]));
+                ia.push(Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.t3), Config(|c, _| c.t3 = !c.t3)));
+                ia.push(Riga::new("robot", tr("Quota quasi finita"), tr("Quando un agente IA arriva al 90%"), Interruttore(c.avvisa.agenti), Config(|c, _| c.avvisa.agenti = !c.avvisa.agenti)));
+            }
+            if f.t3 || !f.terminale.is_empty() {
+                let qualcuno = c.t3 && f.t3 || f.terminale.iter().any(|t| t.1 == Stato::Acceso);
+                ia.push(Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(qualcuno));
+                v.push(g("", ia));
+            }
+            if !f.terminale.is_empty() {
+                v.push(g(tr("Agenti nel terminale"), f.terminale.iter().map(|&(i, stato)| {
+                    let s = &STRUMENTI[i as usize];
+                    let spiega = match stato {
+                        Stato::Illeggibile => tr("Le sue impostazioni non si leggono: non le tocco"),
+                        // Codex non esegue un gancio nuovo finché non lo si approva da lui
+                        Stato::Acceso if s.nome == "Codex" => tr("Ora approvalo in Codex: scrivi /hooks"),
+                        Stato::Acceso => tr("Collegato. Vale per le sessioni nuove"),
+                        Stato::Spento => tr("Avvisa il notch quando aspetta il tuo sì"),
+                    };
+                    Riga::new("terminal-window", s.nome, spiega, Interruttore(stato == Stato::Acceso), Fai::Collega(i)).se(stato != Stato::Illeggibile)
+                }).collect()));
             }
             v
         }
@@ -461,6 +484,7 @@ impl Fin {
             n.agenti = g.agenti.clone();
         }
         n.t3 = crate::t3::programma().is_some();
+        n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.citta = crate::luogo::carica().map(|l| l.nome);
         n.occupata = scorciatoia::OCCUPATA.load(Ordering::Relaxed);
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
@@ -958,6 +982,9 @@ impl Fin {
                         }
                         let _ = self.cmd.send(BackendCommand::Avvio(si));
                     }
+                    Fai::Collega(n) => {
+                        STRUMENTI[n as usize].collega(!self.fatti.terminale.iter().any(|t| *t == (n, Stato::Acceso)));
+                    }
                     Fai::Agente(n) => {
                         let nuovo = (n as usize).checked_sub(1).and_then(|i| self.fatti.agenti.get(i)).map(|a| a.chiave()).unwrap_or_default();
                         crate::cambia_config(&self.data, &self.cmd, |c| c.agente = nuovo);
@@ -1340,6 +1367,7 @@ pub fn foto(data: SharedData, sez: usize, scala: f32) -> (Vec<u8>, u32, u32) {
         let mut f = Fin::new(data, cmd, false).unwrap();
         (f.sez, f.dpi) = (sez, 96.0 * scala);
         f.fatti.citta = Some("Milano".into());
+        f.fatti.terminale = (0..4).map(|i| (i, if i < 2 { Stato::Acceso } else { Stato::Spento })).collect();
         f.fatti.consumo = Some((0.3, 61.0));
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).unwrap();
         let b = wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad).unwrap();
@@ -1350,6 +1378,10 @@ pub fn foto(data: SharedData, sez: usize, scala: f32) -> (Vec<u8>, u32, u32) {
             f.rt().BeginDraw();
             f.disegna(LARGA, ALTA);
             f.rt().EndDraw(None, None).unwrap();
+            // FONDO=1 fotografa la fine della pagina
+            if std::env::var_os("FONDO").is_some() {
+                (f.scorri, f.scorso) = (f.massimo, f.massimo);
+            }
         }
         let mut px = vec![0u8; (w * h * 4) as usize];
         b.CopyPixels(std::ptr::null(), w * 4, &mut px).unwrap();
@@ -1371,7 +1403,7 @@ mod tests {
     fn ogni_riga_fa_qualcosa() {
         let base = AppConfig { t3: true, ..Default::default() };
         let agente = crate::agenti::Agente { nome: "Claude".into(), gruppo: String::new(), istanza: String::new(), letto: 0, limiti: vec![] };
-        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, batteria: true, ..Default::default() };
+        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, batteria: true, terminale: (0..STRUMENTI.len() as u8).map(|i| (i, Stato::Acceso)).collect(), ..Default::default() };
         let mut viste = 0;
         for sez in 0..SEZIONI {
             for riga in pagina(sez, &f).into_iter().flat_map(|g| g.righe) {

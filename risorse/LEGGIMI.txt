@@ -19,7 +19,7 @@ GOOD TO KNOW
   lyrics (lrclib.net).
 
 REMOVE
-Turn off "Start with Windows" in the settings, right-click the notch and choose Quit.
+Turn off "Start with Windows" and any connected terminal agents in the settings, right-click the notch and choose Quit.
 Then delete the program folder and, if you want, %LOCALAPPDATA%\LiquidNotch. Take your files off
 the shelf first: copies of files dropped from a browser or a mail app live there.
 
@@ -44,6 +44,7 @@ DA SAPERE
   canzoni (lrclib.net).
 
 TOGLIERLO
-Spegni "Avvio con Windows" nelle impostazioni, poi tasto destro sul notch ed Esci.
+Spegni "Avvio con Windows" e gli agenti nel terminale collegati nelle impostazioni,
+poi tasto destro sul notch ed Esci.
 Cancella la cartella del programma e, se vuoi, anche %LOCALAPPDATA%\LiquidNotch.
 Prima riprendi i file dal ripiano: le copie di quelli arrivati da browser o posta stanno lì.

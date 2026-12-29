@@ -46,6 +46,7 @@ fn simbolo_app(nome: &str) -> &'static str {
     match nome {
         "Sicurezza di Windows" | "Windows Security" => "shield-check",
         "Sistema" | "System" | "Windows Update" => "gear-six+",
+        "Agente IA" | "AI agent" => "terminal-window",
         _ => "chat-circle-dots",
     }
 }
@@ -364,7 +365,8 @@ impl Renderer {
                     self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(c, 1.0)));
                 }
                 let l = raggio * 0.98;
-                self.icona_app(&crate::t3::chiave_icona(), r(x - l * 0.5, y - l * 0.5, l, l), c, "chat-text");
+                let (chiave, segno) = crate::t3::principale(d).map(|l| crate::t3::figura(&l.thread)).unwrap_or_default();
+                self.icona_app(&chiave, r(x - l * 0.5, y - l * 0.5, l, l), c, segno);
                 let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
                 let segno = if aspetta { "?".to_string() } else { d.t3.len().to_string() };
                 if aspetta || d.t3.len() > 1 {
@@ -416,7 +418,13 @@ impl Renderer {
                 }
             }
         };
-        let w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
+        let mut w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
+        // Che aspetta lo dicono già la luce e il punto interrogativo: se manca lo spazio, conta di più il nome
+        let aspetta = m.satellite == Satellite::T3 && crate::t3::principale(d).is_some_and(|l| l.aspetta);
+        let dopo = if aspetta && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 - w { String::new() } else { dopo };
+        if dopo.is_empty() {
+            w = 0.0;
+        }
         self.testo(&titolo, D2D_RECT_F { left: sx + 17.0, top: alto, right: dx - 16.0 - w, bottom: basso }, 13.0, S, Sx, bianco(T1));
         self.testo(&dopo, D2D_RECT_F { left: dx - 16.0 - w, top: alto, right: dx - 16.0, bottom: basso }, 12.0, S, Dx, bianco(T2));
     }
@@ -575,7 +583,8 @@ impl Renderer {
             Tipo::T3Finito | Tipo::T3Errore | Tipo::T3Aspetta => {
                 let l = 36.0;
                 self.attorno(ix, cy, salto.max(0.01), 0.0, || {
-                    self.icona_app(&crate::t3::chiave_icona(), r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, "chat-text");
+                    let (chiave, segno) = crate::t3::figura(&ev.apri);
+                    self.icona_app(&chiave, r(ix - l * 0.5, cy - l * 0.5, l, l), VIOLA, segno);
                 });
                 let k = balzo(t - 0.34);
                 let (bx, by) = (ix + 13.0, cy + 12.0);

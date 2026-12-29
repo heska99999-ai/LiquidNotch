@@ -87,6 +87,7 @@ pub fn glifo(nome: &str) -> Option<(Option<char>, char, Modo)> {
         "sun" => (Some('\u{e472}'), '\u{e473}', Velo),
         "sun-dim" => (Some('\u{e474}'), '\u{e475}', Velo),
         "text-aa" => (Some('\u{e6ee}'), '\u{e6ef}', Velo),
+        "terminal-window" => (Some('\u{eae8}'), '\u{eae9}', Velo),
         "thermometer-hot" => (Some('\u{e5ca}'), '\u{e5cb}', Velo),
         "timer" => (Some('\u{e492}'), '\u{e493}', Velo),
         "trash" => (Some('\u{e4a6}'), '\u{e4a7}', Velo),

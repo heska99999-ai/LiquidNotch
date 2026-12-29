@@ -26,6 +26,10 @@ pub const DIM: u32 = LATO as u32;
 
 /// Chiave: AppUserModelID, "pid:1234" oppure "file:C:\\..." (con l'anteprima, se c'è). None = non ancora pronta.
 pub fn chiedi(chiave: &str) -> Option<Icona> {
+    if chiave.is_empty() {
+        // Nessun programma: resta il disegno
+        return Some(None);
+    }
     let a = ARCHIVIO.get_or_init(|| {
         let mappa: Mappa = Default::default();
         let (tx, rx) = mpsc::channel::<String>();

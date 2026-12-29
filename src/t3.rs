@@ -15,7 +15,7 @@ use crate::lingua::{tf, tr};
 use crate::monitors::notifications::{shm_token, Sqlite};
 use crate::state::{AppData, NotificationItem, SharedData};
 
-/// Una conversazione al lavoro.
+/// Una conversazione al lavoro, di T3 Code o di un agente nel terminale.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lavoro {
     pub thread: Arc<str>,
@@ -61,8 +61,12 @@ pub fn programma() -> Option<&'static str> {
     .as_deref()
 }
 
-pub fn chiave_icona() -> String {
-    programma().map(|p| format!("file:{p}")).unwrap_or_default()
+/// L'icona di chi ha quella conversazione e il disegno da usare se non c'è: gli agenti nel terminale hanno solo quello.
+pub fn figura(thread: &str) -> (String, &'static str) {
+    if crate::attese::e_di_qui(thread) {
+        return (String::new(), "terminal-window");
+    }
+    (programma().map(|p| format!("file:{p}")).unwrap_or_default(), "chat-text")
 }
 
 fn semplice(s: &str) -> bool {
@@ -71,6 +75,9 @@ fn semplice(s: &str) -> bool {
 
 /// Il collegamento che apre proprio quella conversazione, altrimenti il programma.
 pub fn collegamento(thread: &str) -> Option<String> {
+    if crate::attese::e_di_qui(thread) {
+        return Some(thread.into());
+    }
     let amb = cartella().and_then(|d| std::fs::read_to_string(d.join("environment-id")).ok()).unwrap_or_default();
     if semplice(amb.trim()) && semplice(thread) {
         return Some(format!("t3code://threads/{}/{thread}", amb.trim()));
@@ -100,8 +107,8 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
     let ora = adesso();
     let mut v: Vec<NotificationItem> = d.t3.iter().rev().enumerate().map(|(i, l)| NotificationItem {
         id: RIGA | i as u64,
-        app_id: chiave_icona(),
-        app_name: "T3 Code".into(),
+        app_id: figura(&l.thread).0,
+        app_name: if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
         app_accent_rgb: crate::theme::VIOLA,
         title: l.titolo.to_string(),
         body: if l.aspetta { tr("Aspetta una tua risposta").into() } else { tr("Al lavoro").into() },
@@ -123,15 +130,21 @@ pub fn e_riga(id: u64) -> bool {
     id & RIGA != 0
 }
 
+fn pid_motore(d: &std::path::Path) -> Option<u32> {
+    let s = std::fs::read_to_string(d.join("server-runtime.json")).ok()?;
+    serde_json::from_str::<serde_json::Value>(&s).ok()?.get("pid")?.as_u64().map(|p| p as u32)
+}
+
+/// Il processo che avvia gli agenti per conto di T3 Code.
+pub fn motore() -> Option<u32> {
+    pid_motore(&cartella()?)
+}
+
 /// Il motore di T3 Code è acceso? Dopo una chiusura brusca le conversazioni restano segnate "al lavoro".
 fn acceso(d: &std::path::Path) -> bool {
-    let pid = std::fs::read_to_string(d.join("server-runtime.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .and_then(|v| v.get("pid")?.as_u64());
-    let Some(pid) = pid else { return false };
+    let Some(pid) = pid_motore(d) else { return false };
     unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid as u32).map(|h| CloseHandle(h)).is_ok()
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map(|h| CloseHandle(h)).is_ok()
     }
 }
 
@@ -221,7 +234,7 @@ pub fn avvia(data: SharedData) {
             }
             let Some(dir) = dir.filter(|_| vivo) else {
                 prima = None;
-                pubblica(&data, Vec::new());
+                pubblica(&data, Vec::new(), di_t3);
                 pubblica_usati(&data, Vec::new());
                 continue;
             };
@@ -238,7 +251,7 @@ pub fn avvia(data: SharedData) {
             if !voluto {
                 // Servono solo le quote: niente bolla e niente avvisi
                 (prima, segno) = (None, s);
-                pubblica(&data, Vec::new());
+                pubblica(&data, Vec::new(), di_t3);
                 continue;
             }
             let Some(righe) = leggi(&sql, &dir) else { continue };
@@ -263,7 +276,7 @@ pub fn avvia(data: SharedData) {
                     lavori.push(r.lavoro);
                 }
             }
-            pubblica(&data, lavori);
+            pubblica(&data, lavori, di_t3);
         }
     });
 }
@@ -284,8 +297,15 @@ fn pubblica_usati(data: &SharedData, u: Vec<Uso>) {
     }
 }
 
-fn pubblica(data: &SharedData, lavori: Vec<Lavoro>) {
+fn di_t3(thread: &str) -> bool {
+    !crate::attese::e_di_qui(thread)
+}
+
+/// Sostituisce solo le conversazioni `mie`: le altre le scrive qualcun altro. Quelle di T3 Code stanno prima.
+pub fn pubblica(data: &SharedData, mut lavori: Vec<Lavoro>, mie: fn(&str) -> bool) {
     let cambiato = data.lock().is_ok_and(|mut g| {
+        lavori.extend(g.t3.iter().filter(|l| !mie(&l.thread)).cloned());
+        lavori.sort_by_key(|l| crate::attese::e_di_qui(&l.thread));
         let c = g.t3 != lavori;
         g.t3 = lavori;
         c
@@ -338,6 +358,20 @@ mod tests {
         let (sql, d) = (Sqlite::load().unwrap(), cartella().unwrap());
         println!("dal vivo: {:?}", usati(&sql, &d));
         assert!(usati(&sql, &d).is_some(), "l'interrogazione non va");
+    }
+
+    #[test]
+    fn le_due_fonti_non_si_pestano() {
+        let data: SharedData = Default::default();
+        let l = |t: &str| Lavoro { thread: t.into(), titolo: t.into(), inizio: 0, aspetta: true };
+        let ora = || data.lock().unwrap().t3.iter().map(|l| l.thread.to_string()).collect::<Vec<_>>();
+        pubblica(&data, vec![l("cli:codex-1:5")], crate::attese::e_di_qui);
+        pubblica(&data, vec![l("a"), l("b")], di_t3);
+        assert_eq!(ora(), ["a", "b", "cli:codex-1:5"]);
+        pubblica(&data, vec![l("cli:claude-2:7")], crate::attese::e_di_qui);
+        assert_eq!(ora(), ["a", "b", "cli:claude-2:7"]);
+        pubblica(&data, vec![], di_t3);
+        assert_eq!(ora(), ["cli:claude-2:7"]);
     }
 
     #[test]
