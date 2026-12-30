@@ -86,8 +86,6 @@ pub struct Gpu {
     /// Disegna solo dentro a un rettangolo
     taglio: Option<ID3D11RasterizerState>,
     sfondi: [Srv; 4],
-    /// Quanto sono grandi le immagini negli `sfondi`
-    misure: [u32; 4],
     schermo: Option<Schermo>,
     w: u32,
     h: u32,
@@ -204,7 +202,7 @@ impl Gpu {
                 Some(&mut lin),
             )?;
             Ok(Self {
-                dev, ctx, dc, tele, finale, finale_rtv, vs, ps, cb, lin, taglio, misure: Default::default(),
+                dev, ctx, dc, tele, finale, finale_rtv, vs, ps, cb, lin, taglio,
                 sfondi: [None, None, None, None],
                 schermo: None,
                 w, h,
@@ -267,7 +265,18 @@ impl Gpu {
         }
     }
 
-    fn riscrivi(&self, i: usize, (px, w, _): (&[u8], u32, u32)) -> bool {
+    /// Quanto è grande davvero l'immagine: dopo un cambio di dimensione la coppia più vecchia ha ancora quella di prima.
+    fn misure(&self, i: usize) -> Option<(u32, u32)> {
+        let mut d = D3D11_TEXTURE2D_DESC::default();
+        unsafe { self.sfondi[i].as_ref()?.GetResource().ok()?.cast::<ID3D11Texture2D>().ok()?.GetDesc(&mut d) };
+        Some((d.Width, d.Height))
+    }
+
+    fn riscrivi(&self, i: usize, (px, w, h): (&[u8], u32, u32)) -> bool {
+        // La scheda video legge quanto è grande la sua immagine, non quanto è lungo `px`
+        if self.misure(i) != Some((w, h)) || px.len() < (w * h * 4) as usize {
+            return false;
+        }
         unsafe {
             let Some(t) = self.sfondi[i].as_ref().and_then(|s| s.GetResource().ok()) else { return false };
             self.ctx.UpdateSubresource(&t, 0, None, px.as_ptr() as *const c_void, w * 4, 0);
@@ -278,9 +287,7 @@ impl Gpu {
     /// Nuovo fotogramma del desktop dietro al notch; il precedente resta per la dissolvenza.
     pub fn nuovo_sfondo(&mut self, soft: (&[u8], u32, u32), sharp: (&[u8], u32, u32)) {
         // Con un video dietro ne arrivano trenta al secondo: si riscrive la coppia più vecchia invece di rifarla
-        let misure = [soft.1, soft.2, sharp.1, sharp.2];
-        let intere = [soft, sharp].iter().all(|x| x.0.len() >= (x.1 * x.2 * 4) as usize);
-        if self.misure == misure && intere && self.sfondi[0] != self.sfondi[2] && self.riscrivi(2, soft) && self.riscrivi(3, sharp) {
+        if self.sfondi[0] != self.sfondi[2] && self.riscrivi(2, soft) && self.riscrivi(3, sharp) {
             self.sfondi.swap(0, 2);
             self.sfondi.swap(1, 3);
             return;
@@ -290,7 +297,6 @@ impl Gpu {
         if a.is_none() || b.is_none() {
             return;
         }
-        self.misure = misure;
         let vecchi = (self.sfondi[0].take(), self.sfondi[1].take());
         self.sfondi = [a.clone(), b.clone(), vecchi.0.or(a), vecchi.1.or(b)];
     }
@@ -385,6 +391,27 @@ impl Gpu {
             }
             self.ctx.Unmap(&t, 0);
             v
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rimpicciolendo, la coppia più vecchia resta grande: riscriverla farebbe leggere oltre la fine dei pixel.
+    #[test]
+    fn lo_sfondo_vecchio_non_si_riscrive_con_misure_nuove() {
+        let f: ID2D1Factory1 = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).unwrap() };
+        let mut g = Gpu::new(&f, 64, 64, 96.0).unwrap();
+        let px = vec![0u8; 300 * 200 * 4];
+        let manda = |g: &mut Gpu, w: u32, h: u32| {
+            let (n, m) = ((w * h * 4) as usize, (w * h) as usize);
+            g.nuovo_sfondo((&px[..m], w / 2, h / 2), (&px[..n], w, h));
+        };
+        for (w, h) in [(300, 200), (300, 200), (300, 200), (80, 60), (80, 60), (80, 60), (300, 200), (300, 200)] {
+            manda(&mut g, w, h);
+            assert_eq!((g.misure(0), g.misure(1)), (Some((w / 2, h / 2)), Some((w, h))));
         }
     }
 }
