@@ -21,7 +21,7 @@ Running Claude, Codex or Gemini side by side? You don't have to keep checking on
 | The bubble | Means |
 |---|---|
 | A ring going round | It's working |
-| Amber, with a **?** | It stopped and needs you. The whole notch glows until you answer |
+| Amber, with a **?** | It stopped and needs you. The whole notch glows until you answer, and after a minute it tells you how long it's been waiting |
 | A green dot | It's done, and you haven't opened that chat yet. The dot leaves when you do |
 | A red dot | It stopped with an error |
 
@@ -62,9 +62,9 @@ You choose which terminal agents to connect: see [below](#agents-in-the-terminal
 - **Copy text from anything.** Draw a box on the screen and the text inside is on your clipboard: pictures, videos, apps that won't let you select. Windows reads it, on your PC.
 - **Media.** Works with anything Windows can see: Spotify, browsers, players. Optional lyrics in time with the music.
 - **System.** CPU, GPU, RAM, VRAM, network and the programs using the most, which you can close from there.
-- **Timer.** Type `20 pizza` or `18:30 call` and press Enter. When time's up, the notch tells you what it was for.
+- **Timer.** Turn the ring, or type `20 pizza` or `18:30 call` and press Enter. When time's up, the notch tells you what it was for.
 - **Downloads.** A bubble while files come down, with size and speed when you point at it. Click it to find the file.
-- **Notifications.** Windows notifications drop down from the notch, grouped by app. Click one to open it. Missed some? The bell in the panel keeps count, and so does a bubble next to the pill.
+- **Notifications.** Windows notifications drop down from the notch, grouped by app. Click one to open it, drag it sideways to throw it away. Missed some? The bell in the panel keeps count, and so does a bubble next to the pill.
 - **Clicks that go to the right place.** The song opens its player or its browser tab, a program opens its window, "mic in use" opens the app that's using it.
 - **Shelf.** Drag files onto the notch, take them back when you need them.
 - **Clipboard.** The last things you copied, text and images, kept in memory only.
@@ -105,6 +105,8 @@ It's a single file: no installer, no runtime, no admin rights. To remove it, tur
 | Click the bell, the time or the date | Notifications |
 | Scroll on it | Change the volume |
 | Drag a file onto it | Put it on the shelf |
+| Drag a notification sideways | Throw it away |
+| Drag the timer's ring | Set the minutes |
 | Right-click it | Settings, hide, keep open, quit |
 | Open `LiquidNotch.exe` again | Open the settings |
 
@@ -177,7 +179,7 @@ LiquidNotch is built on other people's work. Thank you to:
 - [Inigo Quilez](https://iquilezles.org/articles/smin/index.htm), for the smooth minimum that makes the glass melt together, and Jorge Jimenez, for the noise that keeps its gradients clean.
 - The authors of the Rust libraries inside the program. The full list, with every licence, is in [Librerie-LICENZA.txt](risorse/Librerie-LICENZA.txt).
 
-[Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. No code comes from them.
+[Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. So were [Bencho](https://bencho.dev) by Lorenzo Cabra (rows you swipe away, a timer you turn, sliders that stretch), [affectUI](https://affectui.com) (how long an agent has been waiting) and [transitions.dev](https://transitions.dev) by Jakub Antalik (how motion should start and stop). No code comes from any of them.
 
 The same credits are in the app, under *Settings → About → Credits and licenses*, and in the `Licenses` folder of the download.
 

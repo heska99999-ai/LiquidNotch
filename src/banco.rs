@@ -673,6 +673,8 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("appunti_vuoti", true, ActiveTab::Appunti, None), ("appunti", true, ActiveTab::Appunti, Some(HitId::Rit1)), ("copiato", true, ActiveTab::Appunti, None), ("agenti", true, ActiveTab::Agenti, None), ("agenti_molti", true, ActiveTab::Agenti, None),
         ("notifiche", true, ActiveTab::ControlCenter, None),
         ("gruppi", true, ActiveTab::ControlCenter, None), ("gruppo_aperto", true, ActiveTab::ControlCenter, None), ("scarta", true, ActiveTab::ControlCenter, None), ("vuote", true, ActiveTab::ControlCenter, None),
+        ("tira_poco", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_via", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_sinistra", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_barra", true, ActiveTab::ControlCenter, Some(HitId::CcVolSlider)),
+        ("tira_anello", true, ActiveTab::Timer, Some(HitId::TimerAnello)), ("tira_scossa", true, ActiveTab::Timer, None),
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
@@ -760,7 +762,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "copiato" => m.copiato = Some((1, -0.72)),
             "notifiche" => {
                 notif = true;
-                d.t3 = vec![lavoro("Refactor the settings page", 754, false), lavoro("Landing page", 42, true)];
+                d.t3 = vec![lavoro("Refactor the settings page", 754, false), lavoro("Landing page", 260, true)];
                 d.notifications.items = vec![NotificationItem {
                     id: 9, app_id: "com.squirrel.Discord.Discord".into(), app_name: "Discord".into(), app_accent_rgb: [88, 101, 242],
                     title: "Alex".into(), body: "Are we still on for tonight at 8?".into(), time_hhmm: "21:47".into(), arrival_unix: 0, read: false, attiva: String::new(), protocollo: false,
@@ -797,7 +799,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             "ev_aspetta_voci" => d.config.in_vista = [crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Meteo, crate::voci::Voce::Rete].to_vec(),
             "ev_aspetta_musica" => d.media.playing = true,
             "ev_aspetta_due" => {
-                d.t3.push(crate::t3::Lavoro { thread: "cli:codex-1:1".into(), titolo: "Codex · shop-api".into(), chi: "Codex".into(), inizio: 0, aspetta: true });
+                d.t3.push(crate::t3::Lavoro { thread: "cli:codex-1:1".into(), titolo: "Codex · shop-api".into(), chi: "Codex".into(), inizio: crate::t3::adesso() - 3900, aspetta: true });
                 d.t3.push(crate::t3::Lavoro { chi: "Antigravity".into(), ..lavoro("Write the release notes for the next version", 9, true) });
             }
             "ev_aspetta_tanti" => {
@@ -813,7 +815,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 d.config.style = crate::state::NotchStyle::FloatingPill;
                 d.media.playing = false;
                 d.config.in_vista = crate::voci::di_partenza();
-                d.t3 = vec![lavoro("Landing page", 42, true)];
+                d.t3 = vec![lavoro("Landing page", 260, true)];
                 let mut r = match nome {
                     "ch_lungo" => Richiesta::nuova(Che::Comando, &"cargo test --locked && cargo build --release && powershell -File pack.ps1 -Version 1.0.0 ".repeat(9)),
                     "ch_file" => Richiesta::nuova(Che::File, "C:\\Users\\Alex\\projects\\website\\src\\pages\\checkout.tsx\nremoves 4 lines, adds 11"),
@@ -823,7 +825,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 r.ascolta = Some("cli:x:1".into()).filter(|_| nome != "ch_guarda");
                 d.richieste = vec![(d.t3[0].thread.clone(), std::sync::Arc::new(r))];
                 if nome == "ch_tanti" {
-                    d.t3.extend([lavoro("Tests", 9, true), lavoro("Docs", 9, true)]);
+                    d.t3.extend([lavoro("Tests", 95, true), lavoro("Docs", 4000, true)]);
                 }
                 m.mostra_attese(&d, None);
             }
@@ -844,6 +846,17 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 }
                 notif = nome == "bolle_elenco";
             }
+            "tira_poco" | "tira_via" | "tira_sinistra" => {
+                notif = true;
+                let app = [("com.squirrel.Discord.Discord", "Discord"), ("MSEdge", "Edge"), ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "WhatsApp")];
+                d.notifications.items = (0..3u64).map(|i| NotificationItem {
+                    id: 50 + i, app_id: app[i as usize].0.into(), app_name: app[i as usize].1.into(), app_accent_rgb: [88, 101, 242], title: ["Alex", "Order shipped", "Sam"][i as usize].into(),
+                    body: ["Are we still on for tonight at 8?", "Your parcel arrives tomorrow", "Sent you the photos"][i as usize].into(), time_hhmm: "21:47".into(), arrival_unix: 0, read: true, attiva: String::new(), protocollo: false,
+                }).collect();
+            }
+            "tira_barra" => (d.audio.volume, d.audio.muted) = (1.0, false),
+            "tira_anello" => d.timer = crate::state::TimerState::default(),
+            "tira_scossa" => m.scrive = Some(crate::animation::Scrive { testo: "pizza".into(), no: true }),
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
             "t3_terminale" => d.t3 = vec![crate::t3::Lavoro { thread: "cli:claude-1:1".into(), titolo: "Claude Code · website".into(), chi: "Claude Code".into(), inizio: crate::t3::adesso() - 42, aspetta: true }],
@@ -857,6 +870,14 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         }
         for f in 0..220 {
             m.sync_targets(aperto, tab, notif, false, false, false, false, &d, None, None, None, None);
+            match nome {
+                "tira_poco" => m.pile.tira(51, 48.0),
+                "tira_via" => m.pile.tira(51, 120.0),
+                "tira_sinistra" => m.pile.tira(51, -120.0),
+                "tira_barra" => m.tiro[0].snap(9.0),
+                "tira_scossa" => m.scossa = 0.03,
+                _ => {}
+            }
             m.step_dt(1.0 / HZ, hover, false, &d);
             r.render_and_present(0, 0, tab, notif, false, None, &m, &d);
             if f % 100 == 20 {

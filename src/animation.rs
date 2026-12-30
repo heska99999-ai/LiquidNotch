@@ -224,6 +224,7 @@ pub enum HitId {
     MinutiPiu,
     MinutiMeno,
     TimerScrivi,
+    TimerAnello,
     /// Sempre l'ultimo: serve a contarli
     Ultimo,
 }
@@ -241,6 +242,17 @@ pub const RITAGLI: usize = 4;
 pub const DURATE: usize = 60;
 pub fn minuti(i: usize) -> u32 {
     if i < 30 { i as u32 + 1 } else { 30 + 5 * (i as u32 - 29) }
+}
+
+/// I minuti a cui punta il mouse girando l'anello: un giro è un'ora. In cima ci si ferma, non si ricomincia.
+pub fn giro(prima: Option<u32>, angolo: f32) -> u32 {
+    let m = (angolo.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 60.0).round() as u32 % 60;
+    let m = match prima {
+        Some(p) if p >= 45 && m <= 15 => 60,
+        Some(p) if p <= 15 && m >= 45 => 1,
+        _ => if m == 0 { 60 } else { m },
+    };
+    minuti(posto_durata(m * 60))
 }
 
 /// La posizione nel selettore più vicina a una durata.
@@ -331,6 +343,16 @@ impl Spring {
 
     pub fn set_target(&mut self, target: f32) {
         self.target = target;
+    }
+
+    /// Si apre con un rimbalzo, si chiude più in fretta e senza. Vale quando cambia direzione, non a ogni fotogramma.
+    /// `su` e `giu`: durata e smorzamento verso un valore più grande e più piccolo.
+    pub fn verso(&mut self, target: f32, su: (f32, f32), giu: (f32, f32)) {
+        if target != self.target {
+            let (r, z) = if target > self.target { su } else { giu };
+            self.regola(r, z);
+            self.target = target;
+        }
     }
 
     /// Molla descritta come su macOS: durata della risposta in secondi e smorzamento (1 = nessun rimbalzo).
@@ -444,6 +466,9 @@ pub enum Come {
 /// Quante se ne disegnano, contando quelle che se ne stanno andando, e quante ne stanno fuori insieme.
 pub const BOLLE_MAX: usize = 6;
 const BOLLE_FUORI: usize = 4;
+/// Una bolla spunta con un rimbalzo e rientra senza.
+const FUORI: (f32, f32) = (0.46, 0.68);
+const DENTRO: (f32, f32) = (0.32, 1.0);
 /// Vetro libero fra la pillola e la prima bolla, e fra una bolla e l'altra.
 pub const STACCO: f32 = 8.0;
 pub const FRA_BOLLE: f32 = 7.0;
@@ -598,6 +623,12 @@ pub struct MotionState {
     pub attese: Vec<Attesa>,
     /// Quello che si sta scrivendo nel timer
     pub scrive: Option<Scrive>,
+    /// Secondi dall'ultimo Invio su qualcosa che non si capisce: il campo si scuote
+    pub scossa: f32,
+    /// Quanto è pieno l'anello del timer: da fermo dice i minuti su un'ora, mentre corre quello che resta
+    pub anello: Spring,
+    /// Volume, luminosità e microfono tirati oltre la fine, in punti
+    pub tiro: [Spring; 3],
     coda: VecDeque<Evento>,
     /// Il primo della coda era stato interrotto: torna quando ha finito chi gli è passato davanti
     ripreso: bool,
@@ -703,6 +734,9 @@ impl MotionState {
             coda: VecDeque::new(),
             attese: Vec::new(),
             scrive: None,
+            scossa: 1.0,
+            anello: Spring::molla(1.0, 0.45, 0.86).fine(),
+            tiro: [Spring::molla(0.0, 0.42, 0.5).with_precision(0.05, 0.3); 3],
             ripreso: false,
             ultimo_evento: 0,
             raffica: 1,
@@ -960,7 +994,7 @@ impl MotionState {
         let volute = if fuori { satelliti(d, (per_parte * 2).min(BOLLE_FUORI)) } else { Vec::new() };
         for b in &mut self.bolle {
             let ora = volute.iter().find(|v| v.stessa(&b.cosa));
-            b.t.set_target(if ora.is_some() { 1.0 } else { 0.0 });
+            b.t.verso(if ora.is_some() { 1.0 } else { 0.0 }, FUORI, DENTRO);
             if let Some(o) = ora {
                 b.cosa = o.clone();
             }
@@ -969,7 +1003,7 @@ impl MotionState {
         for v in volute {
             if self.bolle.len() < BOLLE_MAX && !self.bolle.iter().any(|b| b.cosa.stessa(&v)) {
                 self.bolle.push(Bolla { cosa: v, lato: 0.0, t: Spring::molla(0.0, 0.46, 0.68).fine(), posto: Spring::molla(0.0, 0.40, 0.82).fine(), agente: None });
-                self.bolle.last_mut().unwrap().t.set_target(1.0);
+                self.bolle.last_mut().unwrap().t.verso(1.0, FUORI, DENTRO);
             }
         }
         // Prima a destra, poi a sinistra. Quelle in più stanno sempre in fondo.
@@ -999,7 +1033,7 @@ impl MotionState {
                 b.posto.snap(posto as f32);
             } else if b.lato != lato {
                 // Cambia parte: rientra e rispunta di là
-                b.t.set_target(0.0);
+                b.t.verso(0.0, FUORI, DENTRO);
             } else {
                 b.posto.set_target(posto as f32);
             }
@@ -1149,21 +1183,13 @@ impl MotionState {
 
         if expanded != self.prev_expanded {
             if expanded {
-                // Elastica in apertura, l'altezza insegue la larghezza
-                self.w.regola(0.38, 0.74);
-                self.h.regola(0.44, 0.70);
                 self.rivela.regola(0.46, 1.0);
                 self.drop_neck_t = 0.0;
             } else {
-                // Composta in chiusura, come su macOS
-                self.w.regola(0.40, 0.88);
-                self.h.regola(0.34, 0.92);
                 self.rivela.regola(0.24, 1.0);
             }
-        } else if !expanded && self.expand_t.pos < 0.02 {
-            self.w.regola(0.36, 0.72);
-            self.h.regola(0.36, 0.74);
         }
+        let si_chiude = self.prev_expanded && !expanded;
         self.prev_expanded = expanded;
         self.rivela.set_target(if expanded { 1.0 } else { 0.0 });
 
@@ -1179,11 +1205,14 @@ impl MotionState {
             data.sveglio,
         ];
         for (m, v) in self.interruttori.iter_mut().zip(sw) {
-            m.set_target(if v { 1.0 } else { 0.0 });
+            m.verso(if v { 1.0 } else { 0.0 }, (0.32, 0.78), (0.24, 1.0));
         }
+        let t = &data.timer;
+        let a_meta = t.running || t.remaining_secs < t.total_secs;
+        self.anello.set_target(if a_meta { t.remaining_secs as f32 / t.total_secs.max(1) as f32 } else { (t.total_secs as f32 / 3600.0).min(1.0) });
         if avvio {
             // Alla partenza tutto è già al suo posto
-            for m in self.interruttori.iter_mut().chain([&mut self.play, &mut self.mic_on, &mut self.ruota]) {
+            for m in self.interruttori.iter_mut().chain([&mut self.play, &mut self.mic_on, &mut self.ruota, &mut self.anello]) {
                 m.snap(m.target);
             }
         }
@@ -1210,7 +1239,7 @@ impl MotionState {
         self.proc_t.set_target(if self.dentro { 1.0 } else { 0.0 });
         self.per_ram.set_target(if crate::processi::PER_RAM.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { 0.0 });
         self.notif_panel_t
-            .set_target(if notif_panel_open { 1.0 } else { 0.0 });
+            .verso(if notif_panel_open { 1.0 } else { 0.0 }, (0.33, 0.75), (0.26, 1.0));
         self.pile.sincronizza(notif_panel_open && expanded, self.notif_panel_t.pos > 0.01 && self.rivela.pos > 0.02, data);
         let max = self.pile.scorrimento_massimo();
         if std::mem::take(&mut self.pile.in_cima) {
@@ -1219,7 +1248,7 @@ impl MotionState {
             }
         }
         self.notif_scroll.set_target(self.notif_scroll.target.clamp(0.0, max));
-        self.mixer_t.set_target(if mixer_open { 1.0 } else { 0.0 });
+        self.mixer_t.verso(if mixer_open { 1.0 } else { 0.0 }, (0.32, 0.75), (0.26, 1.0));
 
         let luce = data.config.avvisa.attesa && !data.silenzio;
         let attesa: Vec<_> = data.t3.iter().filter(|l| l.aspetta && luce).map(|l| l.thread.clone()).collect();
@@ -1271,11 +1300,15 @@ impl MotionState {
             0.0
         });
 
-        self.w.set_target(tw);
-        self.h.set_target(th);
-        self.expand_t.set_target(if expanded { 1.0 } else { 0.0 });
-        self.hud_t.set_target(if show_hud { 1.0 } else { 0.0 });
-        self.su.set_target(if self.gioco && !show_hud { 1.0 } else { 0.0 });
+        // Elastico quando si allarga, con l'altezza che insegue; quando si richiude va dritto al suo posto
+        let (su_w, su_h) = if expanded { ((0.38, 0.74), (0.44, 0.70)) } else { ((0.36, 0.72), (0.36, 0.74)) };
+        let (giu_w, giu_h) = if si_chiude { ((0.36, 1.0), (0.31, 1.0)) } else { ((0.30, 1.0), (0.30, 1.0)) };
+        self.w.verso(tw, su_w, giu_w);
+        self.h.verso(th, su_h, giu_h);
+        self.expand_t.verso(if expanded { 1.0 } else { 0.0 }, (0.366, 0.71), (0.29, 1.0));
+        self.hud_t.verso(if show_hud { 1.0 } else { 0.0 }, (0.32, 0.68), (0.25, 1.0));
+        // Qui 1 vuol dire rientrato
+        self.su.verso(if self.gioco && !show_hud { 1.0 } else { 0.0 }, (0.30, 1.0), (0.42, 0.84));
 
         let is_notif_hud = show_hud && self.hud_kind == TransientHudKind::Notification;
         let due_piani = show_hud && self.piano > 0.0;
@@ -1444,10 +1477,14 @@ impl MotionState {
 
         for m in [
             &mut self.rivela, &mut self.lean, &mut self.orologio.t, &mut self.conto.t,
-            &mut self.play, &mut self.mic_on,
+            &mut self.play, &mut self.mic_on, &mut self.anello,
         ] {
             m.step(dt);
         }
+        for m in &mut self.tiro {
+            m.step(dt);
+        }
+        self.scossa = if FERME.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { (self.scossa + dt).min(1.0) };
         for m in self.spie.iter_mut().chain([
             &mut self.rip_scroll, &mut self.rilascio, &mut self.rit_scroll, &mut self.proc_t, &mut self.per_ram, &mut self.ruota,
         ]) {
@@ -1667,6 +1704,9 @@ impl MotionState {
             || !self.vol_swell.is_at_rest()
             || !self.bright_swell.is_at_rest()
             || !self.mic_swell.is_at_rest()
+            || self.scossa < 0.5
+            || !self.anello.is_at_rest()
+            || self.tiro.iter().any(|t| !t.is_at_rest())
             || !self.cursor_x.is_at_rest()
             || !self.cursor_y.is_at_rest()
             || !self.cursor_glow.is_at_rest()
@@ -1784,6 +1824,34 @@ mod tests {
         assert!(max_pos > 553.0);
         assert!(s.is_at_rest());
         assert!((s.pos - 552.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn si_richiude_senza_rimbalzo() {
+        let prova = |da: f32, a: f32| {
+            let mut s = Spring::molla(da, 0.4, 0.9).fine();
+            s.verso(a, FUORI, DENTRO);
+            let (mut oltre, mut passi) = (0.0f32, 0);
+            while !s.is_at_rest() {
+                s.step(1.0 / 240.0);
+                oltre = oltre.max((s.pos - a) * (a - da).signum());
+                passi += 1;
+            }
+            (oltre, passi)
+        };
+        let ((esce, lenta), (rientra, svelta)) = (prova(0.0, 1.0), prova(1.0, 0.0));
+        assert!(esce > 0.02 && rientra < 0.003, "{esce} {rientra}");
+        assert!(svelta < lenta);
+    }
+
+    #[test]
+    fn l_anello_si_gira_come_una_manopola() {
+        let a = |m: f32| m / 60.0 * std::f32::consts::TAU;
+        assert_eq!([a(1.0), a(25.2), a(0.0), a(-5.0)].map(|x| giro(None, x)), [1, 25, 60, 55]);
+        assert_eq!(giro(None, a(37.0)), 35, "gli stessi passi del selettore");
+        // Passando dalla cima ci si ferma, da una parte e dall'altra
+        assert_eq!([giro(Some(58), a(3.0)), giro(Some(60), a(10.0)), giro(Some(60), a(50.0))], [60, 60, 50]);
+        assert_eq!([giro(Some(2), a(58.0)), giro(Some(1), a(4.0))], [1, 4]);
     }
 
     #[test]

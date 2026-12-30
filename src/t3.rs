@@ -24,7 +24,7 @@ pub struct Lavoro {
     pub titolo: Arc<str>,
     /// L'agente che ci lavora: "Claude", "Gemini", "Codex"...
     pub chi: Arc<str>,
-    /// Secondi dal 1970
+    /// Secondi dal 1970: da quando lavora o, se aspetta, da quando
     pub inizio: i64,
     pub aspetta: bool,
 }
@@ -60,7 +60,7 @@ const RIGA: u64 = 1 << 62;
 const QUERY: &str = "select r.run_id, r.thread_id, r.status, \
     strftime('%s', coalesce(json_extract(r.payload_json,'$.startedAt'), r.requested_at)), \
     ifnull(strftime('%s', r.completed_at),''), ifnull(t.title,''), \
-    ifnull(q.quando,''), ifnull(r.provider_instance_id, r.provider), ifnull(json_extract(r.payload_json,'$.modelSelection.model'),'') \
+    ifnull(q.quando,''), ifnull(strftime('%s', q.quando),''), ifnull(r.provider_instance_id, r.provider), ifnull(json_extract(r.payload_json,'$.modelSelection.model'),'') \
     from orchestration_v2_projection_runs r join orchestration_v2_projection_threads t on t.thread_id=r.thread_id \
     left join (select thread_id, max(created_at) quando from orchestration_v2_projection_runtime_requests where status='pending' group by 1) q \
     on q.thread_id=r.thread_id where t.deleted_at is null and ((json_extract(t.payload_json,'$.lineage.parentThreadId') is null \
@@ -193,6 +193,12 @@ pub fn durata(s: i64) -> String {
     }
 }
 
+/// Da quanto aspetta. Il primo minuto non si dice: non serve ancora.
+pub fn attesa_di(l: &Lavoro) -> Option<String> {
+    let s = adesso() - l.inizio;
+    (l.aspetta && l.inizio > 0 && s >= 60).then(|| durata(s))
+}
+
 /// Il numero di una riga dell'elenco: dipende dalla conversazione e non dal posto, che può cambiare sotto il mouse.
 fn riga(thread: &str) -> u64 {
     RIGA | (thread.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) & (RIGA - 1))
@@ -290,12 +296,12 @@ struct Riga {
 fn leggi(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Riga>> {
     let righe = sql.interroga(&d.join("statev2.sqlite").to_string_lossy(), 1, QUERY)?;
     Some(righe.into_iter().filter_map(|c| {
-        let [run, thread, stato, inizio, fine, titolo, domanda, istanza, modello] = <[String; 9]>::try_from(c).ok()?;
+        let [run, thread, stato, inizio, fine, titolo, domanda, da, istanza, modello] = <[String; 10]>::try_from(c).ok()?;
         let aspetta = !domanda.is_empty();
         let titolo = if titolo.trim().is_empty() { tr("Conversazione").into() } else { titolo };
         Some(Riga {
             run,
-            lavoro: Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "".into(), inizio: inizio.parse().ok()?, aspetta },
+            lavoro: Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "".into(), inizio: da.parse().or_else(|_| inizio.parse()).ok()?, aspetta },
             stato,
             // Finché c'è una domanda aperta non è finita per davvero
             fine: fine.parse().ok().filter(|_| !aspetta),
@@ -615,10 +621,12 @@ mod tests {
                 fa(&format!("insert into orchestration_v2_projection_runs values('{t}{n}','{t}',{n},'codex',null,'running','{vecchio}',{fine},'{{}}')"));
             }
             if !domanda.is_empty() {
-                fa(&format!("insert into orchestration_v2_projection_runtime_requests values('{t}','{domanda}','{vecchio}',null)"));
+                fa(&format!("insert into orchestration_v2_projection_runtime_requests values('{t}','{domanda}','2020-01-01T00:05:00.000Z',null)"));
             }
         }
         let v = leggi(&sql, &d).unwrap();
+        // Chi aspetta conta da quando ha chiesto, gli altri da quando lavorano
+        assert!(v.iter().all(|r| r.lavoro.inizio == 1_577_836_800 + if r.lavoro.aspetta { 300 } else { 0 }));
         let mut v: Vec<_> = v.iter().map(|r| (r.run.as_str(), r.lavoro.aspetta, r.fine.is_none(), r.uso.istanza.as_str())).collect();
         v.sort();
         assert_eq!(v, [("aiutante_chiede2", true, true, "codex"), ("chiede2", true, true, "codex"), ("finita_chiede2", true, true, "codex"), ("lavora2", false, true, "codex"), ("scaduta2", false, true, "codex")]);

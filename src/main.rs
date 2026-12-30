@@ -414,9 +414,21 @@ fn mouse_dip(ui: &UiState) -> (f32, f32) {
     ui.renderer.punto(x - ui.win_x, y - ui.win_y)
 }
 
+/// Una notifica premuta: da dove, e quanto corre il mouse.
+struct Tirata {
+    id: u64,
+    da: f32,
+    mossa: bool,
+    ultimo: f32,
+    quando: Instant,
+    al_secondo: f32,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum DragMode {
     None,
+    Notifica,
+    Anello,
     CcVolume,
     MediaVolume,
     Brightness,
@@ -440,6 +452,8 @@ struct UiState {
     anteprima: Option<Instant>,
     /// Da quante occhiate il mouse sta su un altro schermo
     altrove: u8,
+    /// I minuti scelti finora girando l'anello del timer
+    minuti_prima: Option<u32>,
     /// Dove ha portato l'ultima volta la scorciatoia degli agenti
     ultimo_agente: Option<Arc<str>>,
     last_mouse_dip: (f32, f32),
@@ -466,6 +480,8 @@ struct UiState {
     segnate: u64,
     hovered_hit: Option<HitId>,
     drag_mode: DragMode,
+    /// La notifica che si sta tirando
+    tirata: Option<Tirata>,
     /// File premuto sul ripiano: se il mouse si muove parte il trascinamento, altrimenti è un clic
     presa: Option<(HitId, f32, f32)>,
     /// Scheda da ripristinare se il trascinamento se ne va senza lasciare niente
@@ -602,7 +618,10 @@ impl UiState {
             return;
         }
         let i = (animation::posto_durata(t.total_secs) as i32 + passi).clamp(0, animation::DURATE as i32 - 1);
-        let secs = animation::minuti(i as usize) * 60;
+        self.imposta_durata(animation::minuti(i as usize) * 60);
+    }
+
+    fn imposta_durata(&mut self, secs: u32) {
         // Subito qui: con la rotella arrivano più passi prima che il timer risponda
         if let Ok(mut g) = self.data.lock() {
             (g.timer.total_secs, g.timer.remaining_secs) = (secs, secs);
@@ -677,7 +696,7 @@ impl UiState {
                     self.smetti_di_scrivere();
                 }
                 None if s.testo.trim().is_empty() => self.smetti_di_scrivere(),
-                None => s.no = true,
+                None => (s.no, self.motion.scossa) = (true, 0.0),
             },
             Tasto::Cancella { parola } => {
                 s.no = false;
@@ -1016,6 +1035,7 @@ impl UiState {
         match self.drag_mode {
             DragMode::CcVolume => {
                 if let Some(r) = self.renderer.cc_vol_slider_rect {
+                    self.tendi(0, x_dip, r, 24.0, commit);
                     let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                     self.vol_override = if commit { None } else { Some(ratio) };
                     let _ = self.cmd_tx.send(BackendCommand::SetVolume(ratio));
@@ -1023,6 +1043,7 @@ impl UiState {
             }
             DragMode::MediaVolume => {
                 if let Some(r) = self.renderer.vol_slider_rect {
+                    self.tendi(0, x_dip, r, 0.0, commit);
                     let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                     self.vol_override = if commit { None } else { Some(ratio) };
                     let _ = self.cmd_tx.send(BackendCommand::SetVolume(ratio));
@@ -1030,6 +1051,7 @@ impl UiState {
             }
             DragMode::Brightness => {
                 if let Some(r) = self.renderer.cc_bright_slider_rect {
+                    self.tendi(1, x_dip, r, 24.0, commit);
                     let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                     self.bright_override = if commit { None } else { Some(ratio) };
                     let _ = self.cmd_tx.send(BackendCommand::SetBrightness(ratio));
@@ -1037,6 +1059,7 @@ impl UiState {
             }
             DragMode::MicVolume => {
                 if let Some(r) = self.renderer.cc_mic_slider_rect {
+                    self.tendi(2, x_dip, r, 24.0, commit);
                     let ratio = ((x_dip - r.left) / (r.right - r.left).max(1.0)).clamp(0.0, 1.0);
                     self.mic_override = if commit { None } else { Some(ratio) };
                     let _ = self.cmd_tx.send(BackendCommand::SetMicVolume(ratio));
@@ -1060,7 +1083,73 @@ impl UiState {
                     }
                 }
             }
+            DragMode::Notifica => {
+                let Some(t) = &mut self.tirata else { return };
+                let dx = x_dip - t.da;
+                t.mossa |= dx.abs() > 6.0;
+                if !commit {
+                    let dt = t.quando.elapsed().as_secs_f32();
+                    if dt > 0.012 {
+                        t.al_secondo += ((x_dip - t.ultimo) / dt - t.al_secondo) * 0.5;
+                        (t.ultimo, t.quando) = (x_dip, Instant::now());
+                    }
+                    if t.mossa {
+                        self.motion.pile.tira(t.id, dx);
+                    }
+                    return;
+                }
+                let t = self.tirata.take().unwrap();
+                // Ferma da un po' prima di lasciarla: il colpo non conta più
+                let v = if t.quando.elapsed().as_millis() > 90 { 0.0 } else { t.al_secondo };
+                if !t.mossa {
+                    self.premi_notifica(t.id);
+                } else if !t3::e_riga(t.id) && pile::si_toglie(dx, v) {
+                    self.motion.pile.lascia(t.id, Some(dx));
+                    self.togli_notifica(t.id);
+                } else {
+                    self.motion.pile.lascia(t.id, None);
+                }
+            }
+            DragMode::Anello => {
+                let Some((cx, cy)) = self.renderer.anello.filter(|_| !commit) else { return };
+                let (x, y) = self.last_mouse_dip;
+                let m = animation::giro(self.minuti_prima, (x - cx).atan2(cy - y));
+                if self.minuti_prima != Some(m) {
+                    self.minuti_prima = Some(m);
+                    self.imposta_durata(m * 60);
+                }
+            }
             DragMode::None => {}
+        }
+    }
+
+    /// Clic su una notifica: apre la sua pila, oppure porta a chi l'ha mandata.
+    fn premi_notifica(&mut self, id: u64) {
+        match self.motion.pile.pila(id) {
+            Some(app) => (self.motion.pile.aperta, self.motion.pile.in_cima) = (Some(app), true),
+            None => {
+                let _ = self.cmd_tx.send(BackendCommand::ActivateNotificationApp(id));
+            }
+        }
+    }
+
+    /// Su una pila chiusa vale per tutte.
+    fn togli_notifica(&mut self, id: u64) {
+        for i in self.motion.pile.pila(id).map_or(vec![id], |a| self.motion.pile.di_app(&a)) {
+            let _ = self.cmd_tx.send(BackendCommand::DismissNotification(i));
+        }
+    }
+
+    /// Una barra tirata oltre la fine cede un po'. `margine`: quanto sporge la barra dalla parte che si trascina.
+    fn tendi(&mut self, quale: usize, x: f32, r: windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F, margine: f32, commit: bool) {
+        let oltre = (x - r.right - margine).max(0.0) - (r.left - margine - x).max(0.0);
+        let t = &mut self.motion.tiro[quale];
+        if commit {
+            t.regola(0.42, 0.5);
+            t.set_target(0.0);
+        } else {
+            t.regola(0.16, 1.0);
+            t.set_target(oltre.signum() * pile::tende(oltre.abs(), 9.0));
         }
     }
 
@@ -1701,23 +1790,17 @@ unsafe fn wnd_proc_inner(
                                 }
                                 _ if HitId::NOTIFICA.contains(&id) => {
                                     let s = HitId::NOTIFICA.iter().position(|h| *h == id).unwrap_or(0);
-                                    if let Some(nid) = ui.renderer.visible_notif_ids[s] {
-                                        match ui.motion.pile.pila(nid) {
-                                            Some(app) => (ui.motion.pile.aperta, ui.motion.pile.in_cima) = (Some(app), true),
-                                            None => {
-                                                let _ = ui.cmd_tx.send(BackendCommand::ActivateNotificationApp(nid));
-                                            }
-                                        }
+                                    // Se si muove la si tira via, se no al rilascio è un clic
+                                    if let Some(id) = ui.renderer.visible_notif_ids[s] {
+                                        ui.tirata = Some(Tirata { id, da: mx, mossa: false, ultimo: mx, quando: Instant::now(), al_secondo: 0.0 });
+                                        ui.drag_mode = DragMode::Notifica;
+                                        need_capture = true;
                                     }
                                 }
                                 _ if HitId::NOTIFICA_VIA.contains(&id) => {
                                     let s = HitId::NOTIFICA_VIA.iter().position(|h| *h == id).unwrap_or(0);
                                     if let Some(nid) = ui.renderer.visible_notif_ids[s] {
-                                        // Su una pila chiusa vale per tutte
-                                        let tutte = ui.motion.pile.pila(nid).map_or(vec![nid], |a| ui.motion.pile.di_app(&a));
-                                        for i in tutte {
-                                            let _ = ui.cmd_tx.send(BackendCommand::DismissNotification(i));
-                                        }
+                                        ui.togli_notifica(nid);
                                     }
                                 }
                                 // Control Center interactions
@@ -1820,6 +1903,12 @@ unsafe fn wnd_proc_inner(
                                 HitId::TimerPreset25 => {
                                     let _ = ui.cmd_tx.send(BackendCommand::TimerSetPreset(1500));
                                 }
+                                HitId::TimerAnello => {
+                                    ui.drag_mode = DragMode::Anello;
+                                    ui.minuti_prima = None;
+                                    need_capture = true;
+                                    ui.update_slider_drag(mx, false);
+                                }
                                 HitId::TimerScrivi => {
                                     ui.motion.scrive.get_or_insert_with(Default::default);
                                     let _ = PostMessageW(hwnd, WM_SCRIVI, WPARAM(0), LPARAM(0));
@@ -1878,7 +1967,8 @@ unsafe fn wnd_proc_inner(
                             }
                         }
                         if ui.drag_mode != DragMode::None {
-                            let (mx, _) = mouse_dip(ui);
+                            let (mx, my) = mouse_dip(ui);
+                            ui.last_mouse_dip = (mx, my);
                             ui.update_slider_drag(mx, true);
                             ui.drag_mode = DragMode::None;
                             ui.vol_override = None;
@@ -1905,6 +1995,13 @@ unsafe fn wnd_proc_inner(
                     if let Some(ui) = guard.as_mut() {
                         ui.drag_mode = DragMode::None;
                         ui.presa = None;
+                        // Interrotto a metà: tutto torna al suo posto
+                        if let Some(t) = ui.tirata.take() {
+                            ui.motion.pile.lascia(t.id, None);
+                        }
+                        for t in &mut ui.motion.tiro {
+                            t.set_target(0.0);
+                        }
                         ui.vol_override = None;
                         ui.bright_override = None;
                         ui.mic_override = None;
@@ -2549,6 +2646,7 @@ fn main() {
                 anteprima: None,
                 altrove: 0,
                 ultimo_agente: None,
+                minuti_prima: None,
                 last_mouse_dip: (0.0, 0.0),
                 last_present: Instant::now(),
                 cursor_inside: false,
@@ -2568,6 +2666,7 @@ fn main() {
                 segnate: 0,
                 hovered_hit: None,
                 drag_mode: DragMode::None,
+                tirata: None,
                 presa: None,
                 tab_prima: None,
                 vol_override: None,

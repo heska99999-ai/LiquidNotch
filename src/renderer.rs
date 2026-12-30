@@ -24,7 +24,13 @@ pub struct HitZone {
 
 impl HitZone {
     pub fn contains(&self, x: f32, y: f32) -> bool {
-        x >= self.rect.left && x <= self.rect.right && y >= self.rect.top && y <= self.rect.bottom
+        let q = &self.rect;
+        if self.id == HitId::TimerAnello {
+            // Solo il cerchio, non quello che c'è dentro
+            let (r, d) = ((q.right - q.left) * 0.5, (x - (q.left + q.right) * 0.5).hypot(y - (q.top + q.bottom) * 0.5));
+            return (r - 26.0..=r).contains(&d);
+        }
+        x >= q.left && x <= q.right && y >= q.top && y <= q.bottom
     }
 }
 
@@ -61,6 +67,8 @@ pub struct Renderer {
     taglia_area: f32,
     pub scrubber_rect: Option<D2D_RECT_F>,
     pub vol_slider_rect: Option<D2D_RECT_F>,
+    /// Il centro dell'anello del timer, se si può girare
+    pub anello: Option<(f32, f32)>,
     pub cc_vol_slider_rect: Option<D2D_RECT_F>,
     pub cc_bright_slider_rect: Option<D2D_RECT_F>,
     pub cc_bright_card_rect: Option<D2D_RECT_F>,
@@ -185,6 +193,7 @@ impl Renderer {
                 area: r((CANVAS_W - COMPACT_IDLE_W) * 0.5, 0.0, COMPACT_IDLE_W, 44.0),
                 scrubber_rect: None,
                 vol_slider_rect: None,
+                anello: None,
                 cc_vol_slider_rect: None,
                 cc_bright_slider_rect: None,
                 cc_bright_card_rect: None,
@@ -554,6 +563,7 @@ impl Renderer {
         self.hit_zones.clear();
         self.scrubber_rect = None;
         self.vol_slider_rect = None;
+        self.anello = None;
         self.cc_vol_slider_rect = None;
         self.cc_bright_slider_rect = None;
         self.cc_bright_card_rect = None;

@@ -90,6 +90,18 @@ fn disponi(v: &[NotificationItem], aperta: Option<&str>) -> (Vec<Posto>, Option<
     (posti, testata, (y - PASSO + ALTA).max(0.0))
 }
 
+/// Più si tira e meno cede, fino a `max`.
+pub fn tende(quanto: f32, max: f32) -> f32 {
+    max * (1.0 - (-quanto.max(0.0) / (max * 5.0)).exp())
+}
+
+/// Oltre questa distanza una scheda lasciata se ne va. Con un colpo secco basta meno.
+pub const SOGLIA: f32 = 84.0;
+
+pub fn si_toglie(dx: f32, al_secondo: f32) -> bool {
+    dx.abs() > SOGLIA || (dx.abs() > 24.0 && al_secondo.abs() > 650.0 && al_secondo.signum() == dx.signum())
+}
+
 fn molla(v: f32) -> Spring {
     Spring::molla(v, 0.42, 0.84).with_precision(0.05, 0.3)
 }
@@ -119,7 +131,9 @@ impl Pile {
             if !s.via && !v.iter().any(|n| n.id == s.n.id) {
                 s.via = true;
                 s.vis.set_target(0.0);
-                s.x.set_target(90.0);
+                if s.x.target == 0.0 {
+                    s.x.set_target(90.0);
+                }
             }
         }
         let mut nate = 0;
@@ -129,7 +143,7 @@ impl Pile {
                 Some(k) => k,
                 None => {
                     // All'apertura entrano in cascata; una nuova scende dall'alto
-                    let eta = if prima_volta { -0.045 * nate.min(8) as f32 } else { 0.0 };
+                    let eta = if prima_volta { -0.045 * nate.min(6) as f32 } else { 0.0 };
                     nate += p.intera as usize;
                     self.schede.push(Scheda {
                         n: n.clone(), y: molla(if prima_volta { p.y } else { p.y - 26.0 }), intera: quota(p.intera as u8 as f32), vis: quota(0.0), x: quota(0.0),
@@ -194,6 +208,21 @@ impl Pile {
 
     pub fn scorrimento_massimo(&self) -> f32 {
         (self.alta - VISTA).max(0.0)
+    }
+
+    /// Il mouse la sta tirando di lato. Quelle che non si possono togliere fanno resistenza.
+    pub fn tira(&mut self, id: u64, dx: f32) {
+        if let Some(s) = self.schede.iter_mut().find(|s| s.n.id == id && !s.via) {
+            s.x.snap(if crate::t3::e_riga(id) { dx.signum() * tende(dx.abs(), 26.0) } else { dx });
+        }
+    }
+
+    /// Lasciata: vola via da quella parte, oppure torna al suo posto con un rimbalzo.
+    pub fn lascia(&mut self, id: u64, via: Option<f32>) {
+        for s in self.schede.iter_mut().filter(|s| s.n.id == id && !s.via) {
+            s.x.regola(if via.is_some() { 0.34 } else { 0.38 }, if via.is_some() { 1.0 } else { 0.68 });
+            s.x.set_target(via.map_or(0.0, |v| v.signum() * 300.0));
+        }
     }
 
     /// Se la scheda rappresenta una pila chiusa, l'app da aprire.
@@ -279,6 +308,32 @@ mod tests {
         p.aperta = None;
         gira(&mut p, &d);
         assert!(p.testata.is_none() && p.pila(9).is_some());
+    }
+
+    #[test]
+    fn si_trascina_via() {
+        assert!(si_toglie(90.0, 0.0) && si_toglie(-90.0, 0.0) && si_toglie(30.0, 900.0));
+        assert!(!si_toglie(60.0, 100.0) && !si_toglie(10.0, 2000.0), "troppo poco");
+        assert!(!si_toglie(40.0, -900.0), "la stava riportando indietro");
+        let d = dati(&[(9, "a"), (8, "b")]);
+        let mut p = Pile::default();
+        gira(&mut p, &d);
+        let x = |p: &Pile| p.schede.iter().find(|s| s.n.id == 9).map(|s| s.x.pos);
+        p.tira(9, 40.0);
+        gira(&mut p, &d);
+        assert_eq!(x(&p), Some(40.0), "sta sotto al mouse");
+        p.lascia(9, None);
+        gira(&mut p, &d);
+        assert_eq!(x(&p), Some(0.0));
+        // Via verso sinistra: continua di lì, non torna indietro
+        p.tira(9, -100.0);
+        p.lascia(9, Some(-100.0));
+        let resta = dati(&[(8, "b")]);
+        p.sincronizza(true, true, &resta);
+        p.passo(1.0 / 60.0, None);
+        assert!(x(&p).unwrap() < -100.0);
+        gira(&mut p, &resta);
+        assert_eq!(p.schede.len(), 1);
     }
 
     #[test]

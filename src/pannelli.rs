@@ -31,6 +31,11 @@ fn balzo(t: f32) -> f32 {
     if t <= 0.0 { 0.0 } else { 1.0 - (-9.5 * t).exp() * (15.0 * t).cos() }
 }
 
+/// "aspetta te · 4 min": con più agenti fermi si vede chi lo è da più tempo.
+fn attesa(detto: String, l: &crate::t3::Lavoro) -> String {
+    crate::t3::attesa_di(l).map_or(detto.clone(), |t| format!("{detto} · {t}"))
+}
+
 /// Da 0 a 1 in un quarto di secondo, frenando.
 fn entra(t: f32) -> f32 {
     1.0 - (1.0 - (t / 0.26).clamp(0.0, 1.0)).powi(3)
@@ -187,8 +192,10 @@ impl Renderer {
 
     /// Cursore: una lastra di vetro che si riempie di luce, con la presa sul bordo.
     #[allow(clippy::too_many_arguments)]
-    fn cursore_spesso(&self, q: D2D_RECT_F, v: f32, gonfio: f32, luce: f32, simbolo: &str, testo: &str) {
+    fn cursore_spesso(&self, q: D2D_RECT_F, v: f32, tiro: f32, gonfio: f32, luce: f32, simbolo: &str, testo: &str) {
         let g = gonfio.clamp(-0.2, 1.2);
+        // Tirata oltre la fine si allunga di là e si assottiglia, come una gomma
+        let q = D2D_RECT_F { left: q.left + tiro.min(0.0), right: q.right + tiro.max(0.0), top: q.top + 0.16 * tiro.abs(), bottom: q.bottom - 0.16 * tiro.abs() };
         let q = D2D_RECT_F { left: q.left - 1.5 * g, top: q.top - 1.5 * g, right: q.right + 1.5 * g, bottom: q.bottom + 1.5 * g };
         let h = q.bottom - q.top;
         self.tessera(q, RAGGIO.min(h * 0.36), luce);
@@ -216,7 +223,7 @@ impl Renderer {
     }
 
     fn pulsante_tondo(&self, x: f32, y: f32, raggio: f32, hov: f32, pr: f32, fondo: D2D1_COLOR_F, f: impl FnOnce(&Self)) {
-        self.attorno(x, y, 1.0 + 0.055 * hov - 0.10 * pr, 0.0, || {
+        self.attorno(x, y, 1.0 + 0.055 * hov - 0.07 * pr, 0.0, || {
             self.cerchio(x, y, raggio, fondo);
             f(self);
         });
@@ -423,7 +430,7 @@ impl Renderer {
             Satellite::T3(_) => {
                 let Some((l, come)) = &b.agente else { return };
                 let dopo = match come {
-                    Come::Aspetta => tr("aspetta te").into(),
+                    Come::Aspetta => attesa(tr("aspetta te").into(), l),
                     Come::Lavora => crate::t3::durata(crate::t3::adesso() - l.inizio),
                     Come::Finito => tr("ha finito").into(),
                     Come::Errore => tr("errore").into(),
@@ -455,9 +462,12 @@ impl Renderer {
         let mut w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
         // Come sta lo dice già la bolla: se manca lo spazio, conta di più il nome
         let detto = agente.is_some_and(|a| a.1 != Come::Lavora);
-        let dopo = if detto && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 - w { String::new() } else { dopo };
-        if dopo.is_empty() {
-            w = 0.0;
+        let stretto = |w: f32| detto && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 - w;
+        let mut dopo = dopo;
+        if stretto(w) {
+            // Da quanto aspetta la bolla non lo dice: quello si tiene, se ci sta
+            dopo = agente.and_then(|a| crate::t3::attesa_di(&a.0)).unwrap_or_default();
+            w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
         }
         self.testo(&titolo, D2D_RECT_F { left: sx + 17.0, top: alto, right: dx - 16.0 - w, bottom: basso }, 13.0, S, Sx, bianco(T1));
         self.testo(&dopo, D2D_RECT_F { left: dx - 16.0 - w, top: alto, right: dx - 16.0, bottom: basso }, 12.0, S, Dx, bianco(T2));
@@ -565,8 +575,8 @@ impl Renderer {
             self.alfa *= e;
             let dopo = match &a.scheda {
                 Some((r, _)) => format!("{} {}", if l.chi.is_empty() { tr("L'agente") } else { &l.chi }, r.cosa()),
-                None if l.chi.is_empty() => tr("aspetta te").to_string(),
-                None => tf("{} aspetta te", &[&l.chi]),
+                None if l.chi.is_empty() => attesa(tr("aspetta te").into(), l),
+                None => attesa(tf("{} aspetta te", &[&l.chi]), l),
             };
             let w = self.car.larghezza(&dopo, 12.0, S);
             let x = sx + 47.0 + 12.0 * (1.0 - e);
@@ -971,7 +981,7 @@ impl Renderer {
         let v = m.vol_bar.pos.clamp(0.0, 1.0);
         let muto = d.audio.muted || v <= 0.005;
         let n = if muto { 0 } else { (v * 100.0).round() as i32 };
-        self.cursore_spesso(q, v, m.vol_swell.pos, hov(HitId::CcVolSlider), altoparlante(v, muto), &format!("{n}"));
+        self.cursore_spesso(q, v, m.tiro[0].pos, m.vol_swell.pos, hov(HitId::CcVolSlider), altoparlante(v, muto), &format!("{n}"));
         self.zona(ok, q, HitId::CcVolSlider);
         self.zona(ok, r(sx, y, 42.0, H), HitId::CcVolMute);
         if ok {
@@ -982,7 +992,7 @@ impl Renderer {
         let presa = r(sx + 24.0, y + PASSO, w - 48.0, H);
         if d.config.luminosita {
             let b = m.bright_bar.pos.clamp(0.0, 1.0);
-            self.cursore_spesso(q, b, m.bright_swell.pos, hov(HitId::CcBrightSlider), if b < 0.5 { "sun-dim" } else { "sun" }, &format!("{}", (b * 100.0).round() as i32));
+            self.cursore_spesso(q, b, m.tiro[1].pos, m.bright_swell.pos, hov(HitId::CcBrightSlider), if b < 0.5 { "sun-dim" } else { "sun" }, &format!("{}", (b * 100.0).round() as i32));
             self.zona(ok, q, HitId::CcBrightSlider);
             if ok {
                 self.cc_bright_slider_rect = Some(presa);
@@ -991,7 +1001,7 @@ impl Renderer {
         } else {
             let v = m.mic_bar.pos.clamp(0.0, 1.0);
             let spento = d.mic.muted || !d.mic.available;
-            self.cursore_spesso(q, v, m.mic_swell.pos, hov(HitId::CcMicSlider), if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (v * 100.0).round() as i32));
+            self.cursore_spesso(q, v, m.tiro[2].pos, m.mic_swell.pos, hov(HitId::CcMicSlider), if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (v * 100.0).round() as i32));
             self.zona(ok, q, HitId::CcMicSlider);
             if ok {
                 self.cc_mic_slider_rect = Some(presa);
@@ -1100,7 +1110,7 @@ impl Renderer {
         let q = r(sx, y + 130.0, w, 36.0);
         let mic = m.mic_bar.pos.clamp(0.0, 1.0);
         let spento = d.mic.muted || !d.mic.available;
-        self.cursore_spesso(q, mic, m.mic_swell.pos, m.hover[HitId::CcMicSlider as usize], if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (mic * 100.0).round() as i32));
+        self.cursore_spesso(q, mic, m.tiro[2].pos, m.mic_swell.pos, m.hover[HitId::CcMicSlider as usize], if spento { "microphone-slash" } else { "microphone" }, &format!("{}", (mic * 100.0).round() as i32));
         self.zona(ok, q, HitId::CcMicSlider);
         self.zona(ok, r(sx, y + 130.0, 34.0, 36.0), HitId::CcMicToggle);
         if ok {
@@ -1216,9 +1226,11 @@ impl Renderer {
         let q = r(sx + 28.0, cy - 11.0, 92.0, 22.0);
         let g = m.hover[HitId::VolSlider as usize].max(m.vol_swell.pos);
         let bh = 5.0 + 3.0 * g;
-        self.pieno(r(q.left, cy - bh * 0.5, 92.0, bh), bh * 0.5, bianco(0.18));
+        let tiro = m.tiro[0].pos;
+        let (bx, bw, bh) = (q.left + tiro.min(0.0), 92.0 + tiro.abs(), bh - 0.12 * tiro.abs());
+        self.pieno(r(bx, cy - bh * 0.5, bw, bh), bh * 0.5, bianco(0.18));
         if !muto {
-            self.pieno(r(q.left, cy - bh * 0.5, bh + (92.0 - bh) * vol, bh), bh * 0.5, bianco(0.78 + 0.2 * g));
+            self.pieno(r(bx, cy - bh * 0.5, bh + (bw - bh) * vol, bh), bh * 0.5, bianco(0.78 + 0.2 * g));
         }
         self.zona(ok, q, HitId::VolSlider);
         if ok {
@@ -1516,15 +1528,27 @@ impl Renderer {
     fn timer(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
         let t = &d.timer;
         let (cx, cy, raggio) = (sx + 83.0, y + 83.0, 73.0);
-        let q = t.remaining_secs as f32 / t.total_secs.max(1) as f32;
+        let q = m.anello.pos.clamp(0.0, 1.0);
         self.cerchio(cx, cy, raggio - 6.0, bianco(0.04));
-        self.arco(cx, cy, raggio, 1.0, 3.0, bianco(0.14));
+        let (h, p) = if t.running { (0.0, 0.0) } else { (m.hover[HitId::TimerAnello as usize], m.press[HitId::TimerAnello as usize]) };
+        if !t.running {
+            // Da fermo si gira come una manopola: un giro è un'ora
+            self.zona(ok, r(cx - 86.0, cy - 86.0, 172.0, 172.0), HitId::TimerAnello);
+            if ok {
+                self.anello = Some((cx, cy));
+            }
+            for i in 0..12 {
+                let a = i as f32 / 12.0 * std::f32::consts::TAU;
+                self.cerchio(cx + a.sin() * (raggio - 9.0), cy - a.cos() * (raggio - 9.0), if i % 3 == 0 { 1.5 } else { 1.0 }, bianco((0.22 + 0.4 * h) * if i % 3 == 0 { 1.0 } else { 0.7 }));
+            }
+        }
+        self.arco(cx, cy, raggio, 1.0, 3.0, bianco(0.14 + 0.06 * h));
         self.arco(cx, cy, raggio, q, 3.0, col(ACCENTO, 1.0));
         // Una goccia di luce in testa all'arco
         let a = q * std::f32::consts::TAU;
         let (gx, gy) = (cx + a.sin() * raggio, cy - a.cos() * raggio);
-        self.cerchio(gx, gy, 8.0, col(ACCENTO, 0.25));
-        self.cerchio(gx, gy, 4.6, bianco(1.0));
+        self.cerchio(gx, gy, 8.0 + 3.0 * h + 1.5 * p, col(ACCENTO, 0.25 + 0.10 * h));
+        self.cerchio(gx, gy, 4.6 + 1.6 * h, bianco(1.0));
         self.rullo(&m.conto, r(cx - 60.0, cy - 26.0, 120.0, 40.0), if t.remaining_secs < 3600 { 31.0 } else { 25.0 }, 500, Centro, bianco(T1));
         let stato = if !t.etichetta.is_empty() && (t.running || t.remaining_secs < t.total_secs) { t.etichetta.as_str() } else if t.running { tr("in corso") } else if t.remaining_secs < t.total_secs { tr("in pausa") } else { tr("pronto") };
         self.testo(stato, r(cx - 50.0, cy + 14.0, 100.0, 18.0), 11.5, M, Centro, bianco(T2));
@@ -1611,6 +1635,9 @@ impl Renderer {
 
     /// Il campo dove si scrive "20 pizza" o "18:30 riunione".
     fn scrivi_timer(&mut self, ok: bool, q: D2D_RECT_F, m: &MotionState) {
+        // Non ha capito: una scossetta, che si spegne subito
+        let no = if m.scossa < 0.45 { (m.scossa * 42.0).sin() * 6.0 * (-m.scossa * 9.0).exp() } else { 0.0 };
+        let q = D2D_RECT_F { left: q.left + no, right: q.right + no, ..q };
         let h = m.hover[HitId::TimerScrivi as usize];
         let cy = (q.top + q.bottom) * 0.5;
         self.tessera(q, 13.0, h);
@@ -1964,6 +1991,10 @@ impl Renderer {
         let sfuma = |a: f32, b: f32| ((vy + VISTA + 1.0 - a) / (b - a)).min(1.0 - (vy - a) / 15.0).clamp(0.0, 1.0);
         let mut slot = 0;
         let piano = windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE;
+        // Una scheda tirata via non esce dal vetro
+        unsafe {
+            self.rt.PushAxisAlignedClip(&D2D_RECT_F { left: sx - 19.5, top: vy - 24.0, right: dx + 19.5, bottom: vy + VISTA + 40.0 }, piano);
+        }
         // Al contrario: quelle davanti coprono quelle dietro
         for (i, s) in m.pile.schede.iter().enumerate().rev() {
             let ry = vy + s.y.pos - scorso;
@@ -2016,6 +2047,20 @@ impl Renderer {
             let hov = s.hov;
             let scala = (0.86 + 0.14 * k) * (0.96 + 0.04 * intera) * (1.0 + 0.006 * hov - 0.02 * premuto);
             let sp = s.x.pos;
+            if !t3 && !s.via && sp.abs() > 6.0 {
+                // Nello spazio lasciato libero si vede cosa succede a lasciarla
+                let k = (sp.abs() / crate::pile::SOGLIA).min(1.0);
+                let pronta = k >= 1.0;
+                let x = if sp > 0.0 { sx + (sp * 0.5).min(24.0) } else { dx + (sp * 0.5).max(-24.0) };
+                self.attorno(x, cy, 0.6 + 0.4 * k, 0.0, || {
+                    if pronta {
+                        self.cerchio(x, cy, 14.0, col(ROSSO, 0.30));
+                    }
+                    self.icona("trash", x, cy, 17.0, if pronta { bianco(1.0) } else { bianco(0.75 * k) });
+                });
+            }
+            // Più si allontana e più svanisce
+            self.alfa *= 1.0 - ((sp.abs() - 110.0) / 220.0).clamp(0.0, 0.85);
             self.attorno(cx, cy, scala, 0.0, || self.tessera(r(sx + sp, ry, dx - sx, ALTA), 15.0, hov));
             self.alfa *= fuori;
             self.attorno(cx, cy, scala, 0.0, || {
@@ -2048,6 +2093,9 @@ impl Renderer {
                     self.icona("x!", dx - 21.0, cy, 11.0, bianco((0.70 + 0.28 * via) * hov));
                 }
             });
+        }
+        unsafe {
+            self.rt.PopAxisAlignedClip();
         }
         // Testata della pila aperta
         if let Some(t) = &m.pile.testata {
