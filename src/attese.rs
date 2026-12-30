@@ -372,6 +372,11 @@ fn da_stdin(quanto: Duration) -> Value {
     rx.recv_timeout(quanto).unwrap_or(Value::Null)
 }
 
+/// Il terminale dentro T3 Code si firma e toglie le variabili `T3CODE_`: chi gira lì T3 non lo segue, quindi è affar nostro.
+fn dal_terminale_di_t3(ambiente: impl Fn(&str) -> Option<String>) -> bool {
+    ambiente("TERM_PROGRAM").as_deref() == Some("t3code") && ambiente("T3CODE_THREAD_ID").is_none()
+}
+
 fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
     let s = STRUMENTI.iter().find(|s| s.chiave == agente)?;
     let campo = |nomi: &[&str]| nomi.iter().find_map(|n| v[*n].as_str()).filter(|x| !x.is_empty()).map(String::from);
@@ -395,7 +400,7 @@ fn gancio(agente: &str, dico: &str, v: &Value) -> Option<()> {
     let antenati = proc.antenati(std::process::id());
     // T3 Code usa gli stessi agenti, e le sue attese il notch le conosce già: da qui passa solo la risposta
     let mut thread = None;
-    if crate::t3::motore().is_some_and(|m| antenati.contains(&m)) {
+    if !dal_terminale_di_t3(ambiente) && crate::t3::motore().is_some_and(|m| antenati.contains(&m)) {
         thread = Some(ambiente("T3CODE_THREAD_ID").filter(|_| resta && cfg.t3 && ospite == "t3-code")?);
     }
     // Se nessuno può vedere la domanda (`claude -p`) l'agente resterebbe fermo ad aspettare il gancio
@@ -914,10 +919,11 @@ fn pid_di(thread: &str) -> Option<u32> {
     thread.strip_prefix(ANTIGRAVITY)?.split('-').next()?.parse().ok()
 }
 
-/// Si sta guardando proprio lui? Nel Terminale di Windows può essere aperta un'altra scheda.
+/// Si sta guardando proprio lui? Nel Terminale di Windows può essere aperta un'altra scheda: nel dubbio no, meglio un
+/// avviso in più che uno perso.
 fn davanti(proc: &Processi, pid: u32) -> bool {
     finestra_di(proc, pid).is_some_and(|h| {
-        h == unsafe { GetForegroundWindow() } && (!schede::e_terminale(h) || schede::titolo_console(pid).is_none_or(|t| t == schede::titolo(h)))
+        h == unsafe { GetForegroundWindow() } && (!schede::e_terminale(h) || schede::titolo_console(pid).is_some_and(|t| t == schede::titolo(h)))
     })
 }
 
@@ -1157,6 +1163,14 @@ fn finestra_di(proc: &Processi, pid: u32) -> Option<HWND> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn il_terminale_di_t3_non_e_una_sua_chat() {
+        let con = |v: &'static [(&str, &str)]| dal_terminale_di_t3(move |n| v.iter().find(|x| x.0 == n).map(|x| x.1.to_string()));
+        assert!(con(&[("TERM_PROGRAM", "t3code")]));
+        assert!(!con(&[("TERM_PROGRAM", "t3code"), ("T3CODE_THREAD_ID", "a")]));
+        assert!(!con(&[("TERM_PROGRAM", "vscode")]) && !con(&[]), "un agente avviato da T3, anche senza numero di chat");
+    }
 
     /// Un clic non spegne la luce, se poi ci si accorge della risposta.
     #[test]

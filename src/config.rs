@@ -69,7 +69,8 @@ fn una_per_una(letta: Value) -> AppConfig {
     if let Ok(c) = serde_json::from_value(letta.clone()) {
         return c;
     }
-    let mut buona = AppConfig::default();
+    // 0 = quanto il pannello, come quando manca del tutto
+    let mut buona = AppConfig { scala_pillola: 0, ..Default::default() };
     if let Value::Object(voci) = letta {
         for (k, v) in voci {
             prova(&mut buona, &[k], v);
@@ -240,6 +241,7 @@ mod tests {
         let c = una_per_una(serde_json::from_str(r#"{"scala":130,"lingua":"Klingon","durata":7,"in_vista":["Rete","Oroscopo","Ram"],"schede":{"media":false,"timer":"boh"},"mai_visto":{"a":1},"ore12":true}"#).unwrap());
         assert_eq!((c.scala, c.lingua, c.durata, c.ore12), (130, Default::default(), Default::default(), true));
         assert_eq!(c.in_vista, [crate::voci::Voce::Rete, crate::voci::Voce::Ram]);
+        assert_eq!(c.scala_pillola, 0, "da un file vecchio la pillola prende la misura del pannello");
         assert!(!c.schede.media && c.schede.timer);
     }
 

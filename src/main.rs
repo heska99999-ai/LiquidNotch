@@ -75,6 +75,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
+use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 
@@ -123,6 +124,23 @@ pub static IN_GIOCO: AtomicBool = AtomicBool::new(false);
 
 fn vista() -> HWND {
     HWND(VISTA.load(Ordering::Relaxed) as *mut _)
+}
+
+/// COM acceso finché vive, per i thread che nascono e muoiono.
+pub struct Com(bool);
+
+impl Com {
+    pub fn nuovo(quale: COINIT) -> Self {
+        Self(unsafe { CoInitializeEx(None, quale) }.is_ok())
+    }
+}
+
+impl Drop for Com {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { CoUninitialize() }
+        }
+    }
 }
 
 /// Dai thread di lavoro: è cambiato qualcosa da mostrare subito.
@@ -586,12 +604,13 @@ impl UiState {
         }
     }
 
-    /// Si chiude, poi si riquadra il testo da copiare.
+    /// Si chiude, poi si riquadra il testo da copiare. Anche se è fissato: torna aperto alla fine.
     fn copia_testo(&mut self) {
         let fissato = self.data.lock().map(|g| g.config.pinned).unwrap_or(false);
         let attesa = if self.is_expanded(fissato) { 320 } else { 0 };
         self.expanded_hover = false;
         testo::scegli(self.data.clone(), attesa);
+        self.ensure_anim_timer();
     }
 
     /// Clic su un avviso.
@@ -709,7 +728,7 @@ impl UiState {
     }
 
     fn is_expanded(&self, pinned: bool) -> bool {
-        !self.in_gioco && (pinned || self.motion.trascina || self.expanded_hover || self.anteprima.is_some() || self.drag_mode != DragMode::None)
+        !self.in_gioco && !testo::in_corso() && (pinned || self.motion.trascina || self.expanded_hover || self.anteprima.is_some() || self.drag_mode != DragMode::None)
     }
 
     /// I file che corrispondono al punto premuto sul ripiano.

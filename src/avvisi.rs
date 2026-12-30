@@ -2,7 +2,7 @@
 use std::ffi::c_void;
 
 use windows::core::{interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, HSTRING, PCWSTR};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
@@ -56,8 +56,8 @@ pub fn indirizzo_buono(s: &str) -> bool {
 
 /// Da chiamare fuori dal thread dell'interfaccia: il programma può metterci un po' a rispondere.
 pub fn apri(app: &str, argomenti: &str, protocollo: bool, apri_shell: impl Fn(&str) -> bool) -> bool {
+    let _com = crate::Com::nuovo(COINIT_APARTMENTTHREADED);
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         // Il clic è arrivato a noi: si cede il diritto di venire davanti
         let _ = AllowSetForegroundWindow(u32::MAX);
         if protocollo {
@@ -93,9 +93,7 @@ mod tests {
 
     #[test]
     fn cerca_l_attivatore_senza_cadere() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        }
+        let _com = crate::Com::nuovo(COINIT_APARTMENTTHREADED);
         assert_eq!(attivatore("questa.app.non.esiste"), None);
         for a in ["com.squirrel.Discord.Discord", "com.t3tools.t3code", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store"] {
             println!("{a}: voce {} attivatore {:?}", voce(a).is_some(), attivatore(a));

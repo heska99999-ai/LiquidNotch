@@ -10,7 +10,7 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::COINIT_MULTITHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, VK_ESCAPE};
@@ -28,6 +28,11 @@ const MARGINE: u32 = 24;
 
 static APERTO: AtomicBool = AtomicBool::new(false);
 
+/// Si sta scegliendo la zona: il pannello deve restare chiuso, se no finisce nella foto.
+pub fn in_corso() -> bool {
+    APERTO.load(Ordering::Relaxed)
+}
+
 /// Fa scegliere la zona. `attesa` = millisecondi da lasciare al pannello per chiudersi.
 pub fn scegli(data: SharedData, attesa: u64) {
     if APERTO.swap(true, Ordering::Relaxed) {
@@ -37,10 +42,10 @@ pub fn scegli(data: SharedData, attesa: u64) {
         std::thread::sleep(Duration::from_millis(attesa));
         let zona = std::panic::catch_unwind(|| unsafe { riquadra() }).ok().flatten();
         APERTO.store(false, Ordering::Relaxed);
+        // Il pannello fissato può riaprirsi
+        crate::sveglia();
         let Some((px, w, h)) = zona else { return };
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::Com::nuovo(COINIT_MULTITHREADED);
         match leggi(&px, w, h) {
             Ok(t) if !t.is_empty() => {
                 let elenco = data.lock().map(|g| g.config.appunti).unwrap_or(false);

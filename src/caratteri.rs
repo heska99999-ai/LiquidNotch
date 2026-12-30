@@ -76,6 +76,15 @@ fn chiave(s: &str, f: &IDWriteTextFormat, w: f32, h: f32, cifre: bool) -> Chiave
     (i.finish(), f.as_raw() as usize, w.to_bits(), h.to_bits(), cifre)
 }
 
+/// Quello che si registra va tolto: fabbrica e caricatore si tengono a vicenda.
+impl Drop for Caratteri {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.dw.UnregisterFontFileLoader(&self._loader);
+        }
+    }
+}
+
 impl Caratteri {
     pub fn new() -> Result<Self> {
         unsafe {

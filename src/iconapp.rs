@@ -1,12 +1,14 @@
 //! Icone vere delle app, chieste alla shell in un thread a parte e tenute in memoria.
+use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, SIZE};
+use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
-use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT};
 
 const LATO: i32 = 64;
@@ -24,7 +26,30 @@ static ARCHIVIO: OnceLock<Archivio> = OnceLock::new();
 
 pub const DIM: u32 = LATO as u32;
 
-/// Chiave: AppUserModelID, "logo:claude", "pid:1234" oppure "file:C:\\..." (con l'anteprima, se c'è). None = non ancora pronta.
+/// Oltre queste si riparte da capo: 16 KB l'una.
+pub const QUANTE: usize = 256;
+
+/// Un processo si riconosce dal suo programma: Windows ridà gli stessi numeri a programmi diversi, e lo stesso
+/// programma ne ha tanti. Si richiede ogni tanto, perché il numero può essere passato a un altro.
+pub fn vera(chiave: &str) -> Cow<'_, str> {
+    thread_local!(static VISTI: RefCell<HashMap<u32, (String, Instant)>> = Default::default());
+    let Some(pid) = chiave.strip_prefix("pid:").and_then(|p| p.parse::<u32>().ok()) else { return chiave.into() };
+    VISTI.with(|v| {
+        let mut v = v.borrow_mut();
+        let ora = Instant::now();
+        if let Some((k, q)) = v.get(&pid) {
+            if ora - *q < Duration::from_secs(3) {
+                return k.clone().into();
+            }
+        }
+        v.retain(|_, (_, q)| ora - *q < Duration::from_secs(30));
+        let k = crate::gioco::percorso_processo(pid).map(|p| format!("exe:{p}")).unwrap_or_default();
+        v.insert(pid, (k.clone(), ora));
+        k.into()
+    })
+}
+
+/// Chiave: AppUserModelID, "logo:claude", "exe:C:\\..." oppure "file:C:\\..." (con l'anteprima, se c'è). None = non ancora pronta.
 pub fn chiedi(chiave: &str) -> Option<Icona> {
     if chiave.is_empty() {
         // Nessun programma: resta il disegno
@@ -42,7 +67,7 @@ pub fn chiedi(chiave: &str) -> Option<Icona> {
                 let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             }
             for k in rx {
-                let ico = percorso(&k).and_then(|p| estrai(&p, k.starts_with("file:")));
+                let ico = estrai(&percorso(&k), k.starts_with("file:"));
                 if let Ok(mut g) = m.lock() {
                     g.insert(k, Some(ico));
                 }
@@ -55,6 +80,10 @@ pub fn chiedi(chiave: &str) -> Option<Icona> {
     if let Some(v) = g.get(chiave) {
         return v.clone();
     }
+    if g.len() >= QUANTE {
+        // Quelle in arrivo restano: il thread sta per consegnarle
+        g.retain(|_, v| v.is_none());
+    }
     g.insert(chiave.to_string(), None);
     if let Ok(tx) = a.tx.lock() {
         let _ = tx.send(chiave.to_string());
@@ -62,24 +91,13 @@ pub fn chiedi(chiave: &str) -> Option<Icona> {
     None
 }
 
-fn percorso(k: &str) -> Option<String> {
-    if let Some(f) = k.strip_prefix("file:") {
-        return Some(f.to_string());
+fn percorso(k: &str) -> String {
+    if let Some(f) = k.strip_prefix("file:").or(k.strip_prefix("exe:")) {
+        return f.to_string();
     }
-    let Some(pid) = k.strip_prefix("pid:") else {
-        // Defender firma le notifiche con un nome che non corrisponde a nessuna app
-        let k = if k.starts_with("Windows.Defender") { "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI" } else { k };
-        return Some(format!("shell:AppsFolder\\{k}"));
-    };
-    unsafe {
-        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid.parse().ok()?).ok()?;
-        let mut b = [0u16; 520];
-        let mut n = b.len() as u32;
-        let r = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(b.as_mut_ptr()), &mut n);
-        let _ = CloseHandle(h);
-        r.ok()?;
-        Some(String::from_utf16_lossy(&b[..n as usize]))
-    }
+    // Defender firma le notifiche con un nome che non corrisponde a nessuna app
+    let k = if k.starts_with("Windows.Defender") { "Microsoft.SecHealthUI_8wekyb3d8bbwe!SecHealthUI" } else { k };
+    format!("shell:AppsFolder\\{k}")
 }
 
 fn estrai(p: &str, anteprima: bool) -> Icona {
@@ -135,6 +153,15 @@ fn estrai(p: &str, anteprima: bool) -> Icona {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn un_processo_vale_il_suo_programma() {
+        let k = vera(&format!("pid:{}", std::process::id())).into_owned();
+        assert_eq!(k, format!("exe:{}", std::env::current_exe().unwrap().display()));
+        assert_eq!(percorso(&k), k[4..]);
+        assert_eq!(vera("pid:4294967295"), "", "chi non c'è più non ha un'icona");
+        assert_eq!(vera("MSEdge"), "MSEdge");
+    }
 
     #[test]
     fn icona_di_edge_dalla_shell() {

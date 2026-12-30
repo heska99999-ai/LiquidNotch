@@ -488,12 +488,17 @@ impl Renderer {
 
     /// Icona vera dell'app; finché manca, un quadrato colorato con un simbolo.
     pub(crate) fn icona_app(&self, chiave: &str, q: D2D_RECT_F, tinta: [u8; 3], simbolo: &str) {
+        let chiave = &*crate::iconapp::vera(chiave);
         let pronta = self.icone_app.borrow().get(chiave).cloned();
         let bmp = pronta.unwrap_or_else(|| match crate::iconapp::chiedi(chiave) {
             None => None,
             Some(px) => {
                 let b = px.and_then(|p| self.bitmap(&p, crate::iconapp::DIM, crate::iconapp::DIM));
-                self.icone_app.borrow_mut().insert(chiave.to_string(), b.clone());
+                let mut tutte = self.icone_app.borrow_mut();
+                if tutte.len() >= crate::iconapp::QUANTE {
+                    tutte.clear();
+                }
+                tutte.insert(chiave.to_string(), b.clone());
                 b
             }
         });
@@ -744,6 +749,14 @@ impl Renderer {
             a.left -= sinistra;
             a.right += destra;
         }
+        // Se si vede negli screenshot finisce anche nella nostra cattura: il vetro deve sapere dove, com'è adesso e
+        // dove sta andando, ombra e bagliore compresi
+        const ATTORNO: f32 = 30.0;
+        let meta = (w.max(tw) * 0.5 + m.lean.pos.abs()).max(CANVAS_W * 0.5 - a.left).max(a.right - CANVAS_W * 0.5) + ATTORNO;
+        let sotto = (basso.max(a.bottom) + ATTORNO) * scala_vera;
+        let [sx, dx] = [CANVAS_W * 0.5 - meta, CANVAS_W * 0.5 + meta].map(|x| ((CANVAS_W * 0.5 + (x - CANVAS_W * 0.5) * taglia) * self.scale) as i32);
+        crate::monitors::backdrop::noi(d.config.capturable.then_some([sx, dx, sotto as i32]));
+
         self.area = a;
         self.taglia_area = if aperto { self.taglie.1 } else { self.taglie.0 };
 

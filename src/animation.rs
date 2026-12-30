@@ -41,9 +41,19 @@ pub fn animazioni(si: bool) {
 
 /// Quanti aggiornamenti saltare per restare attorno ai 60 al secondo, qualunque sia il monitor.
 pub fn passo_risparmio() -> u8 {
-    let p = f32::from_bits(PERIODO.load(std::sync::atomic::Ordering::Relaxed)).max(1.0 / 500.0);
-    ((1.0 / 60.0 / p).round() as u8).saturating_sub(1)
+    salti(60.0, f32::from_bits(PERIODO.load(std::sync::atomic::Ordering::Relaxed)))
 }
+
+/// Quanti aggiornamenti saltare fra un fotogramma e l'altro per farne circa `al_secondo`.
+fn salti(al_secondo: f32, periodo: f32) -> u8 {
+    let p = if periodo > 0.0 { periodo.max(1.0 / 500.0) } else { 1.0 / 60.0 };
+    ((1.0 / al_secondo / p).round() as u8).saturating_sub(1)
+}
+
+/// Barre della musica, conto alla rovescia, luce che respira.
+const PIANO: f32 = 55.0;
+/// La sola bolla che gira, magari per ore.
+const PIANISSIMO: f32 = 14.0;
 
 pub fn imposta_periodo(p: f32) {
     PERIODO.store(p.to_bits(), std::sync::atomic::Ordering::Relaxed);
@@ -1584,14 +1594,20 @@ impl MotionState {
     }
 
     /// Quanti aggiornamenti del monitor si possono saltare. Se si muovono solo barre della musica, conto alla
-    /// rovescia, microfono o la luce di chi aspetta ne basta uno su tre; per la sola bolla di T3, che gira per ore, uno su dodici.
+    /// rovescia, microfono o la luce di chi aspetta ne bastano pochi; per la sola bolla di T3, che gira per ore, ancora meno.
+    /// Contano i fotogrammi al secondo: un monitor da 60 e uno da 360 Hz si muovono uguale.
     pub fn da_saltare(&self, data: &AppData) -> u8 {
+        self.quanti(data).map_or(0, |q| salti(q, f32::from_bits(PERIODO.load(std::sync::atomic::Ordering::Relaxed))))
+    }
+
+    /// Fotogrammi al secondo che bastano adesso; `None` = tutti.
+    fn quanti(&self, data: &AppData) -> Option<f32> {
         if !self.solo_ambiente() {
-            0
+            None
         } else if self.respira() || data.media.playing || data.timer.running || data.audio.peak > 0.025 || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03) {
-            2
+            Some(PIANO)
         } else {
-            11
+            Some(PIANISSIMO)
         }
     }
 
@@ -1843,16 +1859,25 @@ mod tests {
     }
 
     #[test]
+    fn ogni_monitor_si_muove_uguale() {
+        let ne_salta = |hz: f32| [salti(PIANO, 1.0 / hz), salti(PIANISSIMO, 1.0 / hz)];
+        assert_eq!(ne_salta(60.0), [0, 3]);
+        assert_eq!(ne_salta(165.0), [2, 11]);
+        assert_eq!(ne_salta(360.0), [6, 25]);
+        assert_eq!(salti(PIANO, 0.0), 0, "monitor sconosciuto");
+    }
+
+    #[test]
     fn un_agente_finito_resta_fermo_dove_era() {
         let (mut m, mut d) = (MotionState::new(), AppData { t3: vec![lavoro_di("a", false), lavoro_di("b", true)], ..Default::default() });
         passa(&mut m, &d, 400);
         assert_eq!(in_fila(&m), [("b".into(), 1, 0), ("a".into(), 1, 1)]);
         assert!(m.is_animating(&d), "la bolla gira");
-        assert_eq!(m.da_saltare(&d), 2, "la luce respira");
+        assert_eq!(m.quanti(&d), Some(PIANO), "la luce respira");
         for _ in 0..120 * 32 {
             m.step_dt(1.0 / 120.0, None, false, &d);
         }
-        assert_eq!(m.da_saltare(&d), 11, "restano solo le bolle");
+        assert_eq!(m.quanti(&d), Some(PIANISSIMO), "restano solo le bolle");
         // Finiscono tutte e due: stesso posto, e da ferme non costano niente
         let finita = |t| crate::t3::Finita { lavoro: lavoro_di(t, false), fine: 9, errore: t == "a" };
         d.t3.clear();

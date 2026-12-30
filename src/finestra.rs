@@ -13,9 +13,10 @@ use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
+    CreateSolidBrush, DeleteObject, FillRect, HDC,
     GetMonitorInfoW, InvalidateRect, UpdateWindow, ValidateRect, HBRUSH, MONITORINFO,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::COINIT_APARTMENTTHREADED;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
@@ -1484,9 +1485,9 @@ pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, pagina: usize) {
         return;
     }
     std::thread::spawn(move || {
+        let _com = crate::Com::nuovo(COINIT_APARTMENTTHREADED);
         // Se si rompe qualcosa la finestra si potrà comunque riaprire
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             if let Ok(f) = Fin::new(data, cmd, pagina) {
                 let _ = esegui(f);
             }
@@ -1612,7 +1613,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             }
             LRESULT(0)
         }
-        WM_ERASEBKGND => LRESULT(1),
+        // Scuro da subito: a schermo spento Direct2D non disegna, e la finestra resterebbe bianca
+        WM_ERASEBKGND => {
+            let mut q = RECT::default();
+            let _ = GetClientRect(h, &mut q);
+            let p = CreateSolidBrush(COLORREF(FONDO[0] as u32 | (FONDO[1] as u32) << 8 | (FONDO[2] as u32) << 16));
+            FillRect(HDC(wp.0 as *mut _), &q, p);
+            let _ = DeleteObject(p);
+            LRESULT(1)
+        }
         WM_SIZE => {
             con(|f| {
                 (f.rt, f.pen) = (None, None);
@@ -1766,7 +1775,7 @@ pub fn foto(data: SharedData, sez: usize, scala: f32) -> (Vec<u8>, u32, u32) {
     let (w, h) = ((LARGA * scala) as u32, (ALTA * scala) as u32);
     let (cmd, _r) = std::sync::mpsc::channel();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = crate::Com::nuovo(COINIT_APARTMENTTHREADED);
         let mut f = Fin::new(data, cmd, GENERALE).unwrap();
         (f.sez, f.dpi) = (sez, 96.0 * scala);
         if let Ok(t) = std::env::var("CERCA") {

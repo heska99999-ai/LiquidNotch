@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, GUID, HSTRING};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, TRUE};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
-use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationSelectionItemPattern, IUIAutomationTreeWalker,
     UIA_DocumentControlTypeId, UIA_SelectionItemPatternId, UIA_TabItemControlTypeId,
@@ -188,9 +188,7 @@ fn riapri(app: &str) -> bool {
 pub fn vai(chi: Chi, data: &SharedData) {
     let data = data.clone();
     std::thread::spawn(move || {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::Com::nuovo(COINIT_MULTITHREADED);
         let mut v = aperte();
         let (trovata, nome) = match &chi {
             Chi::Lettore { app, titolo } => {
@@ -264,9 +262,7 @@ mod tests {
     #[test]
     #[ignore]
     fn cerca_la_scheda() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::Com::nuovo(COINIT_MULTITHREADED);
         let (app, titolo) = (std::env::var("APP").unwrap_or_default(), std::env::var("TITOLO").unwrap_or_default());
         let mut v = aperte();
         v.retain(|f| e_di(&app, &f.app, &f.percorso));
@@ -280,9 +276,7 @@ mod tests {
 
     #[test]
     fn elenca_le_finestre_senza_cadere() {
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        }
+        let _com = crate::Com::nuovo(COINIT_MULTITHREADED);
         let v = aperte();
         assert!(v.iter().all(|f| !f.titolo.is_empty() && f.pid != std::process::id()));
         assert_eq!(con_finestra().len(), v.iter().map(|f| f.pid).collect::<HashSet<_>>().len());

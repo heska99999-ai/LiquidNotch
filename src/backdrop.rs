@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::atomic::{AtomicI32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,70 @@ const PASSO_CHIUSO: Duration = Duration::from_millis(33);
 
 /// Altezza in pixel che il vetro mostra adesso (0 = tutta). Quello che cambia più in basso si copia ma non si elabora.
 static ALTEZZA_UTILE: AtomicI32 = AtomicI32::new(0);
+
+/// Dove sta il notch nella zona, quando si lascia fotografare: sinistra, destra, fondo in pixel.
+static NOI: Mutex<Option<[i32; 3]>> = Mutex::new(None);
+
+pub fn noi(dove: Option<[i32; 3]>) {
+    if let Ok(mut n) = NOI.lock() {
+        *n = dove;
+    }
+}
+
+/// Quello che sta dietro al notch non si può sapere: al suo posto si mette una sfumatura dei colori che ha attorno.
+/// Così il vetro non mostra sé stesso, e finché attorno non cambia niente non c'è niente da ridisegnare.
+/// Il notch tocca il bordo in alto; `px` è BGRA, `(l, r, b)` i suoi lati lì dentro.
+fn togli_noi(px: &mut [u8], pitch: usize, w: usize, h: usize, (l, r, b): (i32, i32, i32)) {
+    const PASSO: usize = 2;
+    const LARGO: usize = 12;
+    let (l, r, b) = (l.clamp(0, w as i32) as usize, r.clamp(0, w as i32) as usize, b.clamp(0, h as i32) as usize);
+    if r <= l || b == 0 {
+        return;
+    }
+    // Media di un quadratino, perché una scritta lì accanto non lasci strisce
+    let media = |px: &[u8], x0: usize, x1: usize, y0: usize, y1: usize| -> Option<[f32; 3]> {
+        let (mut s, mut n) = ([0u32; 3], 0u32);
+        for y in (y0..y1.min(h)).step_by(2) {
+            for x in (x0..x1.min(w)).step_by(2) {
+                let p = y * pitch + x * 4;
+                (0..3).for_each(|c| s[c] += px[p + c] as u32);
+                n += 1;
+            }
+        }
+        (n > 0).then(|| s.map(|v| v as f32 / n as f32))
+    };
+    let lato = |px: &[u8], x0: usize, x1: usize| -> Vec<Option<[f32; 3]>> { (0..b).step_by(PASSO).map(|y| media(px, x0, x1, y.saturating_sub(LARGO), y + LARGO)).collect() };
+    let (sx, dx) = (lato(px, l.saturating_sub(LARGO), l), lato(px, r, r + LARGO));
+    let giu: Vec<_> = (l..r).step_by(PASSO).map(|x| media(px, x.saturating_sub(LARGO), x + LARGO, b, b + LARGO)).collect();
+    for (i, y) in (0..b).step_by(PASSO).enumerate() {
+        for (j, x) in (l..r).step_by(PASSO).enumerate() {
+            let (mut s, mut tot) = ([0.0f32; 3], 0.0f32);
+            for (c, lontano) in [(sx[i], x - l), (dx[i], r - x), (giu[j], b - y)] {
+                if let Some(c) = c {
+                    let peso = 1.0 / ((lontano + 1) * (lontano + 1)) as f32;
+                    (0..3).for_each(|k| s[k] += c[k] * peso);
+                    tot += peso;
+                }
+            }
+            if tot > 0.0 {
+                let c = s.map(|v| (v / tot).round() as u8);
+                for yy in y..(y + PASSO).min(b) {
+                    for xx in x..(x + PASSO).min(r) {
+                        px[yy * pitch + xx * 4..][..4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Copia senza il notch, se si lascia fotografare. `(x, y)` = dove comincia la copia rispetto alla zona.
+fn senza_noi(px: &[u8], pitch: usize, w: usize, h: usize, (x, y): (i32, i32)) -> Option<Vec<u8>> {
+    let [l, r, b] = (*NOI.lock().ok()?)?;
+    let mut v = px.to_vec();
+    togli_noi(&mut v, pitch, w, h, (l - x, r - x, b - y));
+    Some(v)
+}
 
 pub fn altezza_utile(px: i32) {
     ALTEZZA_UTILE.store(px, Ordering::Relaxed);
@@ -552,8 +616,9 @@ fn capture_region_gdi(region: (i32, i32, u32, u32)) -> ReadResult {
                 let sw = (cr - cl) as u32;
                 let sh = (cb - ct) as u32;
                 let start_off = (in_t as usize) * pitch + (in_l as usize) * 4;
+                let pulita = senza_noi(slice, pitch, ew as usize, eh as usize, (el - rl, et - rt));
                 let processed = process_backdrop(
-                    &slice[start_off..],
+                    &pulita.as_deref().unwrap_or(slice)[start_off..],
                     pitch,
                     sw,
                     sh,
@@ -760,7 +825,10 @@ impl Session {
             let quante = righe_da_lavorare(ALTEZZA_UTILE.load(Ordering::Relaxed), region.3).filter(|_| self.ultimo.is_some());
             // All'apertura il resto si rilegge dalla copia
             self.arretrato = quante.is_some();
-            let out = if detect_dwm_blackbox(slice, pitch, ew, eh, in_l, in_t, in_r, in_b) {
+            let nera = detect_dwm_blackbox(slice, pitch, ew, eh, in_l, in_t, in_r, in_b);
+            let pulita = senza_noi(slice, pitch, ew as usize, eh as usize, (el - l, et - t));
+            let slice = pulita.as_deref().unwrap_or(slice);
+            let out = if nera {
                 self.impronta = None;
                 ReadResult::BlackBoxed
             } else if self.gia_visti(&slice[..pitch * quante.map_or(eh, |n| (in_t + n).min(eh)) as usize], pitch, ew as usize * 4, region) {
@@ -1102,6 +1170,29 @@ mod tests {
             v.extend_from_slice(&[b, g, r, 0]);
         }
         v
+    }
+
+    /// Con "Visibile negli screenshot" il notch si vede da sé: le sue scritte non devono finire nel suo vetro.
+    #[test]
+    fn il_vetro_non_mostra_se_stesso() {
+        let (w, h, noi) = (300usize, 120usize, (60, 240, 60));
+        let foto = |scritta: u8| -> Vec<u8> {
+            (0..w * h).flat_map(|i| {
+                let (x, y) = (i % w, i / w);
+                let dentro = (60..240).contains(&x) && y < 60;
+                if dentro { [scritta.wrapping_mul((x / 7) as u8); 4] } else { [(x / 3) as u8, 40, 90, 255] }
+            }).collect()
+        };
+        let pulita = |scritta| { let mut p = foto(scritta); togli_noi(&mut p, w * 4, w, h, noi); p };
+        let (a, b) = (pulita(255), pulita(31));
+        assert!(a.chunks(4).zip(b.chunks(4)).all(|(a, b)| a == b), "quello che c'è scritto sul notch non conta");
+        let px = |x: usize, y: usize| [0, 1, 2].map(|c| a[(y * w + x) * 4 + c]);
+        assert_eq!((px(150, 10)[1], px(150, 10)[2]), (40, 90));
+        assert!(px(64, 10)[0] < 35 && px(236, 10)[0] > 65, "la sfumatura segue i colori ai lati");
+        assert_eq!(px(250, 10), [83, 40, 90], "fuori non si tocca niente");
+        // Largo quanto tutta la zona, o fuori: niente da cui prendere i colori, ma non si rompe
+        togli_noi(&mut foto(9), w * 4, w, h, (-50, 900, 900));
+        togli_noi(&mut foto(9), w * 4, w, h, (400, 500, 10));
     }
 
     #[test]
