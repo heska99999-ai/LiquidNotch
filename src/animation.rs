@@ -187,6 +187,16 @@ pub enum HitId {
     ProcVia1,
     ProcVia2,
     ProcVia3,
+    ProcNome0,
+    ProcNome1,
+    ProcNome2,
+    ProcNome3,
+    MeteoApri,
+    // Portano al programma: chi suona, e le righe del mixer
+    MediaApri,
+    CcApp0,
+    CcApp1,
+    CcApp2,
     // Centro
     Silenzio,
     Sveglio,
@@ -231,6 +241,8 @@ impl HitId {
     pub const SCELTA: [HitId; crate::richiesta::SCELTE] = [HitId::Scelta0, HitId::Scelta1, HitId::Scelta2, HitId::Scelta3];
     pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
     pub const PROC_VIA: [HitId; 4] = [HitId::ProcVia0, HitId::ProcVia1, HitId::ProcVia2, HitId::ProcVia3];
+    pub const PROC_NOME: [HitId; 4] = [HitId::ProcNome0, HitId::ProcNome1, HitId::ProcNome2, HitId::ProcNome3];
+    pub const APP: [HitId; 3] = [HitId::CcApp0, HitId::CcApp1, HitId::CcApp2];
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -470,8 +482,9 @@ pub struct MotionState {
     pub rit_scroll: Spring,
     /// Il ritaglio appena rimesso negli appunti, e da quanto
     pub copiato: Option<(u64, f32)>,
-    /// Elenco dei programmi al posto degli anelli
-    pub processi: bool,
+    /// Una pagina al posto degli anelli: i programmi o le previsioni
+    pub dentro: bool,
+    pub previsioni: bool,
     pub proc_t: Spring,
     pub per_ram: Spring,
     /// Selettore dei minuti
@@ -583,7 +596,8 @@ impl MotionState {
             ritagli: Vec::new(),
             rit_scroll: Spring::molla(0.0, 0.36, 0.95).fine(),
             copiato: None,
-            processi: false,
+            dentro: false,
+            previsioni: false,
             proc_t: Spring::molla(0.0, 0.36, 0.95).fine(),
             per_ram: Spring::molla(0.0, 0.30, 0.8).fine(),
             ruota: Spring::molla(24.0, 0.34, 0.80).fine(),
@@ -1056,9 +1070,9 @@ impl MotionState {
             self.tab_x.snap(self.tab_x.target);
         }
         if !expanded {
-            self.processi = false;
+            self.dentro = false;
         }
-        self.proc_t.set_target(if self.processi { 1.0 } else { 0.0 });
+        self.proc_t.set_target(if self.dentro { 1.0 } else { 0.0 });
         self.per_ram.set_target(if crate::processi::PER_RAM.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { 0.0 });
         self.notif_panel_t
             .set_target(if notif_panel_open { 1.0 } else { 0.0 });

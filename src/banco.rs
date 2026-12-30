@@ -90,6 +90,7 @@ fn dati(sfondo: &[u8], w: u32, h: u32) -> AppData {
         artist: "The Example Band".into(),
         album: "Banco".into(),
         source_app: "Spotify".into(),
+        app: "Spotify.exe".into(),
         position_secs: 74.0,
         duration_secs: 212.0,
         can_seek: true,
@@ -447,7 +448,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     d.media.has_session = false;
     d.media.position_secs = 11.0;
     d.parole = Some(crate::parole::finte(&d.media, "[00:08.00]Streetlights are painting the water\n[00:13.60]City lights are fading out behind us\n[00:17.20]And the harbour hums a melody\n[00:20.40]Hold on, the night is still ours\n[00:24.00]Till the morning comes"));
-    d.primo_processo = Some(crate::processi::Processo { nome: "Discord".into(), pid: std::process::id(), cpu: 6.4, mb: 812.0, protetto: false, fase: crate::processi::Fase::Niente });
+    d.primo_processo = Some(crate::processi::Processo { nome: "Discord".into(), pid: std::process::id(), cpu: 6.4, mb: 812.0, protetto: false, finestra: true, fase: crate::processi::Fase::Niente });
     let px = (0..160 * 90u32).flat_map(|i| [220 - (i % 160) as u8 / 2, 90 + (i / 160) as u8, 60 + (i % 160) as u8, 255]).collect();
     let v = |id, cosa, t: &str| Ritaglio { id, anteprima: t.into(), cosa, quando: Instant::now() };
     let testo = |id, t: &str| v(id, Cosa::Testo(t.into()), t);
@@ -630,13 +631,14 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
     use crate::processi::{Fase, Processo};
     let mut m = MotionState::new();
     let lavoro = |t: &str, da: i64, aspetta: bool| crate::t3::Lavoro { thread: t.into(), titolo: t.into(), chi: "Claude".into(), inizio: crate::t3::adesso() - da, aspetta };
-    let proc = |n: &str, cpu: f32, mb: f32, protetto: bool, fase: Fase| Processo { nome: n.into(), pid: std::process::id(), cpu, mb, protetto, fase };
+    let proc = |n: &str, cpu: f32, mb: f32, protetto: bool, fase: Fase| Processo { nome: n.into(), pid: std::process::id(), cpu, mb, protetto, finestra: !protetto, fase };
     let px: Vec<u8> = (0..160 * 90).flat_map(|i| [(i % 160) as u8 + 60, (i / 160 * 2) as u8, 180, 255]).collect();
     let foto = Cosa::Immagine { dib: Arc::new(Vec::new()), mini: Arc::new(Miniatura { w: 160, h: 90, px }), w: 2560, h: 1440 };
     let testi = ["See you at 9 in front of the cinema?", "184 726", "https://example.com/a/long/page?with=parameters", "fn main() {\n    println!(\"hello\");\n}", "Last one"];
     let passi: Vec<(&str, bool, ActiveTab, Option<HitId>)> = vec![
         ("centro", true, ActiveTab::ControlCenter, None), ("centro_acceso", true, ActiveTab::ControlCenter, Some(HitId::Sveglio)),
         ("sistema", true, ActiveTab::Monitor, Some(HitId::ProcApri)), ("processi", true, ActiveTab::Monitor, Some(HitId::ProcVia0)),
+        ("processi_nome", true, ActiveTab::Monitor, Some(HitId::ProcNome1)), ("previsioni", true, ActiveTab::Monitor, Some(HitId::Citta)), ("media_apri", true, ActiveTab::Media, Some(HitId::MediaApri)),
         ("timer", true, ActiveTab::Timer, Some(HitId::MinutiPiu)), ("timer_corre", true, ActiveTab::Timer, None),
         ("appunti_vuoti", true, ActiveTab::Appunti, None), ("appunti", true, ActiveTab::Appunti, Some(HitId::Rit1)), ("copiato", true, ActiveTab::Appunti, None), ("agenti", true, ActiveTab::Agenti, None), ("agenti_molti", true, ActiveTab::Agenti, None),
         ("notifiche", true, ActiveTab::ControlCenter, None),
@@ -676,8 +678,15 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 (d.silenzio, d.mic.muted) = (false, false);
                 d.primo_processo = Some(proc("Discord", 6.4, 812.0, false, Fase::Niente));
             }
-            "processi" => {
-                m.processi = true;
+            "previsioni" => {
+                (m.dentro, m.previsioni) = (true, true);
+                d.weather.city = "Rome".into();
+                d.weather.ore = (0..8u8).map(|i| ((22 + 2 * i) % 24, [0, 1, 3, 45, 61, 80, 95, 71][i as usize], i > 4, 6 - i as i32)).collect::<Vec<_>>().into();
+                d.weather.giorni = [(4, 61, 2, 9), (5, 0, -1, 11), (6, 3, 4, 12), (0, 95, 6, 14), (1, 71, -4, 1)].into();
+            }
+            "media_apri" => m.dentro = false,
+            "processi" | "processi_nome" => {
+                (m.dentro, m.previsioni) = (true, false);
                 d.processi = vec![proc("cod", 31.0, 9120.0, false, Fase::Niente), proc("chrome", 6.4, 2210.0, false, Fase::Chiede), proc("Discord", 2.1, 812.0, false, Fase::Forza), proc("dwm", 1.4, 190.0, true, Fase::Niente)];
             }
             "timer_corre" => (d.timer.running, d.timer.remaining_secs) = (true, 1187),

@@ -290,6 +290,8 @@ pub struct MediaInfo {
     pub artist: String,
     pub album: String,
     pub source_app: String,
+    /// Lo stesso, come lo chiama Windows: serve a trovarne la finestra
+    pub app: String,
     pub position_secs: f32,
     pub duration_secs: f32,
     pub can_seek: bool,
@@ -306,6 +308,7 @@ impl Default for MediaInfo {
             artist: String::new(),
             album: String::new(),
             source_app: String::new(),
+            app: String::new(),
             position_secs: 0.0,
             duration_secs: 0.0,
             can_seek: false,
@@ -440,6 +443,10 @@ pub struct WeatherInfo {
     pub wmo_code: i32,
     pub is_day: bool,
     pub desc: String,
+    /// Le prossime ore: ora, tempo, giorno o notte, gradi
+    pub ore: Arc<[(u8, i32, bool, i32)]>,
+    /// I prossimi giorni: della settimana (0 = domenica), tempo, minima e massima
+    pub giorni: Arc<[(u8, i32, i32, i32)]>,
 }
 
 pub const SENZA_CITTA: &str = "Nessuna città";
@@ -458,6 +465,8 @@ impl Default for WeatherInfo {
             wmo_code: 0,
             is_day: true,
             desc: "Caricamento...".to_string(),
+            ore: Arc::new([]),
+            giorni: Arc::new([]),
         }
     }
 }
@@ -629,6 +638,8 @@ pub enum BackendCommand {
     SetPinned(bool),
     /// Mostra nella cartella (o apre un'unità)
     Apri(String),
+    /// Porta davanti la finestra di un programma
+    Finestra(crate::finestre::Chi),
     /// Apre con il programma predefinito
     ApriFile(String),
     // Live glass backdrop (physical px, virtual-screen coordinates of the notch canvas)

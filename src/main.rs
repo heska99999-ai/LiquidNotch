@@ -14,6 +14,7 @@ mod caratteri;
 mod casa;
 mod eventi;
 mod finestra;
+mod finestre;
 mod gioco;
 mod gpu;
 mod icone;
@@ -539,6 +540,56 @@ impl UiState {
         if let Some(l) = t3::collegamento(thread) {
             let _ = self.cmd_tx.send(BackendCommand::Apri(l));
         }
+    }
+
+    /// Porta alla finestra di chi sta suonando.
+    fn vai_al_lettore(&self) {
+        let me = self.data.lock().map(|g| (g.media.app.clone(), g.media.title.clone())).unwrap_or_default();
+        if !me.0.is_empty() {
+            let _ = self.cmd_tx.send(BackendCommand::Finestra(finestre::Chi::Lettore { app: me.0, titolo: me.1 }));
+        }
+    }
+
+    /// Clic su un avviso.
+    fn vai_dove(&mut self, dove: eventi::Dove, hwnd: HWND) {
+        use eventi::Dove;
+        let scheda = match dove {
+            Dove::Niente => return,
+            Dove::Lettore => return self.vai_al_lettore(),
+            Dove::Finestra(chi) => {
+                let _ = self.cmd_tx.send(BackendCommand::Finestra(chi));
+                return;
+            }
+            Dove::Apri(cosa) => {
+                let _ = self.cmd_tx.send(BackendCommand::Apri(cosa));
+                return;
+            }
+            Dove::Impostazioni(pagina) => {
+                monitors::shell_open(pagina);
+                return;
+            }
+            Dove::Novita => {
+                monitors::shell_open(&aggiorna::pagina(env!("CARGO_PKG_VERSION")));
+                return;
+            }
+            Dove::Aggiornamenti => unsafe {
+                let _ = PostMessageW(hwnd, WM_FINESTRA, WPARAM(1), LPARAM(0));
+                return;
+            },
+            Dove::Uscite => {
+                self.mixer_open = true;
+                ActiveTab::ControlCenter
+            }
+            Dove::Programmi => {
+                (self.motion.dentro, self.motion.previsioni) = (true, false);
+                ActiveTab::Monitor
+            }
+            Dove::Scheda(t) => t,
+        };
+        let c_e = self.data.lock().map(|g| g.config.mostra(scheda)).unwrap_or(true);
+        self.tab = if c_e { scheda } else { ActiveTab::ControlCenter };
+        self.notif_panel_open = false;
+        self.expanded_hover = true;
     }
 
     /// Clic sulla bolla: porta dritti alla cosa se è una sola, altrimenti apre l'elenco.
@@ -1227,22 +1278,7 @@ unsafe fn wnd_proc_inner(
                             ui.motion.trigger_press(HitId::Avviso, mx, my);
                             ui.motion.dismiss_hud();
                             if let Some(e) = ui.motion.evento.clone() {
-                                if e.tipo == eventi::Tipo::Aggiorna {
-                                    let _ = PostMessageW(hwnd, WM_FINESTRA, WPARAM(1), LPARAM(0));
-                                } else if e.tipo == eventi::Tipo::Aggiornato {
-                                    monitors::shell_open(&aggiorna::pagina(env!("CARGO_PKG_VERSION")));
-                                } else if e.apri.is_empty() {
-                                    ui.expanded_hover = true;
-                                    ui.notif_panel_open = false;
-                                    ui.tab = match e.tipo {
-                                        eventi::Tipo::Brano => ActiveTab::Media,
-                                        eventi::Tipo::Quota => ActiveTab::Agenti,
-                                        eventi::Tipo::Allarme | eventi::Tipo::Partita => ActiveTab::Monitor,
-                                        _ => ActiveTab::ControlCenter,
-                                    };
-                                } else {
-                                    let _ = ui.cmd_tx.send(BackendCommand::Apri(e.apri));
-                                }
+                                ui.vai_dove(e.dove(), hwnd);
                             }
                             ui.ensure_anim_timer();
                             ui.tick_and_present();
@@ -1307,9 +1343,15 @@ unsafe fn wnd_proc_inner(
                                     ui.tab = ActiveTab::Casa;
                                 }
                                 HitId::Casa0 | HitId::Casa1 | HitId::Casa2 | HitId::Casa3 => {
-                                    let porta = ui.data.lock().ok().and_then(|g| casa::porta(&g, casa::casella(id)?));
-                                    if let Some(t) = porta {
+                                    let porta = ui.data.lock().ok().and_then(|g| {
+                                        let i = casa::casella(id)?;
+                                        Some((casa::porta(&g, i)?, casa::e_meteo(&g, i)))
+                                    });
+                                    if let Some((t, meteo)) = porta {
                                         ui.tab = t;
+                                        if meteo {
+                                            (ui.motion.dentro, ui.motion.previsioni) = (true, true);
+                                        }
                                     }
                                 }
                                 HitId::Ag0 | HitId::Ag1 | HitId::Ag2 | HitId::Ag3 | HitId::Ag4 | HitId::Ag5 => {
@@ -1390,11 +1432,30 @@ unsafe fn wnd_proc_inner(
                                     }).unwrap_or(false);
                                     let _ = ui.cmd_tx.send(BackendCommand::Sveglio(si));
                                 }
-                                HitId::ProcApri => {
+                                HitId::ProcApri | HitId::MeteoApri => {
                                     ui.tab = ActiveTab::Monitor;
-                                    ui.motion.processi = true;
+                                    (ui.motion.dentro, ui.motion.previsioni) = (true, id == HitId::MeteoApri);
                                 }
-                                HitId::ProcEsci => ui.motion.processi = false,
+                                HitId::ProcNome0 | HitId::ProcNome1 | HitId::ProcNome2 | HitId::ProcNome3 => {
+                                    let posto = HitId::PROC_NOME.iter().position(|h| *h == id).unwrap_or(0);
+                                    if let Some((nome, _)) = ui.renderer.processi_in_vista[posto].clone() {
+                                        let _ = ui.cmd_tx.send(BackendCommand::Finestra(finestre::Chi::Programma(nome)));
+                                        ui.expanded_hover = false;
+                                    }
+                                }
+                                HitId::CcApp0 | HitId::CcApp1 | HitId::CcApp2 => {
+                                    let posto = HitId::APP.iter().position(|h| *h == id).unwrap_or(0);
+                                    let app = ui.data.lock().ok().and_then(|g| g.audio.sessions.get(posto).map(|s| (s.pid, s.name.clone())));
+                                    if let Some((pid, nome)) = app {
+                                        let _ = ui.cmd_tx.send(BackendCommand::Finestra(finestre::Chi::Pid(pid, nome)));
+                                        ui.expanded_hover = false;
+                                    }
+                                }
+                                HitId::MediaApri => {
+                                    ui.vai_al_lettore();
+                                    ui.expanded_hover = false;
+                                }
+                                HitId::ProcEsci => ui.motion.dentro = false,
                                 HitId::ProcCpu | HitId::ProcRam => {
                                     processi::PER_RAM.store(id == HitId::ProcRam, Ordering::Relaxed);
                                     if let Ok(mut g) = ui.data.lock() {
@@ -1584,7 +1645,7 @@ unsafe fn wnd_proc_inner(
                                 // Dal Centro porta all'elenco dei programmi, da lì a Gestione attività
                                 HitId::ActTaskMgr if ui.tab == ActiveTab::ControlCenter => {
                                     ui.tab = ActiveTab::Monitor;
-                                    ui.motion.processi = true;
+                                    (ui.motion.dentro, ui.motion.previsioni) = (true, false);
                                 }
                                 HitId::ActTaskMgr => {
                                     let _ = ui.cmd_tx.send(BackendCommand::QuickTaskManager);

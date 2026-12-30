@@ -128,6 +128,15 @@ pub(crate) fn meteo(codice: i32, giorno: bool) -> (&'static str, [u8; 3]) {
     }
 }
 
+/// "14:00", o "2 PM" con l'orologio a 12 ore.
+fn ora_intera(h: u8) -> String {
+    if crate::monitors::ORE12.load(std::sync::atomic::Ordering::Relaxed) {
+        format!("{} {}", (h + 11) % 12 + 1, if h < 12 { "AM" } else { "PM" })
+    } else {
+        format!("{h}:00")
+    }
+}
+
 impl Renderer {
     // ── Mattoncini ───────────────────────────────────────────────────────────
 
@@ -891,11 +900,12 @@ impl Renderer {
                 let p = m.proc_t.pos.clamp(0.0, 1.0);
                 if p < 0.99 {
                     self.alfa = base * (1.0 - p * 1.6).clamp(0.0, 1.0);
-                    self.sistema(ok && !m.processi, sx - 14.0 * p, dx - 14.0 * p, y, m, d);
+                    self.sistema(ok && !m.dentro, sx - 14.0 * p, dx - 14.0 * p, y, m, d);
                 }
                 if p > 0.01 {
                     self.alfa = base * (p * 1.6 - 0.6).clamp(0.0, 1.0);
-                    self.processi(ok && m.processi, sx + 14.0 * (1.0 - p), dx + 14.0 * (1.0 - p), y, m, d);
+                    let (ok, sx, dx) = (ok && m.dentro, sx + 14.0 * (1.0 - p), dx + 14.0 * (1.0 - p));
+                    if m.previsioni { self.previsioni(ok, sx, dx, y, m, d) } else { self.processi(ok, sx, dx, y, m, d) }
                 }
                 self.alfa = base;
             }
@@ -1072,7 +1082,11 @@ impl Renderer {
             self.zona(ok, r(ax, cy - 18.0, 36.0, 36.0), im);
             let v = app_vol.filter(|(p, _)| *p == s.pid).map_or(if s.muted { 0.0 } else { s.volume }, |(_, v)| v).clamp(0.0, 1.0);
             let bx = ax + 46.0;
+            let hn = m.hover[HitId::APP[i] as usize];
+            let fine = self.car.larghezza(&s.name, 12.5, M).min(dx - 60.0 - bx);
             self.testo(&s.name, D2D_RECT_F { left: bx, top: cy - 17.0, right: dx - 40.0, bottom: cy }, 12.5, M, Sx, bianco(T1));
+            self.freccia_fuori(bx + fine + 9.0, cy - 8.0, hn);
+            self.zona(ok, r(bx, cy - 20.0, dx - bx, 20.0), HitId::APP[i]);
             self.testo(&format!("{}", (v * 100.0).round() as i32), D2D_RECT_F { left: dx - 40.0, top: cy - 17.0, right: dx, bottom: cy }, 11.5, M, Dx, bianco(T2));
             let g = m.hover[iv as usize];
             let bh = 6.0 + 3.0 * g;
@@ -1093,6 +1107,7 @@ impl Renderer {
         // In pausa la copertina si ritira un po', come in Musica
         let p = m.play.pos.clamp(-0.1, 1.1);
         let lato = 84.0;
+        let ha = m.hover[HitId::MediaApri as usize];
         let (ax, ay) = (sx + lato * 0.5, y + lato * 0.5);
         let q = r(sx, y, lato, lato);
         self.attorno(ax, ay, 0.92 + 0.08 * p, 0.0, || {
@@ -1101,7 +1116,13 @@ impl Renderer {
                 self.pieno(r(q.left - e, q.top - e + 5.0, lato + 2.0 * e, lato + 2.0 * e), 19.0 + e, rgba(0, 0, 0, 0.055));
             }
             self.disegna_copertina(q, 19.0, acc);
+            // Un clic porta a chi sta suonando
+            if ha > 0.01 {
+                self.pieno(q, 19.0, inchiostro(0.42 * ha));
+                self.icona("arrow-square-out", ax, ay, 26.0, bianco(0.96 * ha));
+            }
         });
+        self.zona(ok && me.has_session && !me.app.is_empty(), D2D_RECT_F { left: sx, top: y - 4.0, right: dx - 50.0, bottom: y + lato + 2.0 }, HitId::MediaApri);
 
         let tx = sx + lato + 18.0;
         let titolo = if me.has_session && !me.title.is_empty() { me.title.as_str() } else { tr("Niente in riproduzione") };
@@ -1263,9 +1284,10 @@ impl Renderer {
 
         self.alfa = base * cascata(m, 4);
         let q = posto(3);
-        self.tessera(q, 20.0, 0.0);
         let me = &d.weather;
+        self.tessera(q, 20.0, if me.available { m.hover[HitId::MeteoApri as usize] } else { 0.0 });
         if me.available {
+            self.zona(ok, q, HitId::MeteoApri);
             let (ico, c) = meteo(me.wmo_code, me.is_day);
             self.icona(ico, q.left + 24.0, ty + 24.0, 21.0, col(c, 1.0));
             self.testo(&format!("{}°", gradi(me.temp_c)), r(q.left + 40.0, ty + 12.0, 44.0, 24.0), 16.0, S, Sx, bianco(T1));
@@ -1313,9 +1335,17 @@ impl Renderer {
             let (id, ry) = (HitId::PROC_VIA[i], y + 26.0 + 35.5 * i as f32);
             let cy = ry + 16.0;
             let q = r(sx, ry, dx - sx, 32.0);
-            self.tessera(q, 12.0, 0.0);
+            let hn = if p.finestra { m.hover[HitId::PROC_NOME[i] as usize] } else { 0.0 };
+            self.tessera(q, 12.0, 0.7 * hn);
+            self.zona(ok && p.finestra, D2D_RECT_F { right: dx - 82.0, ..q }, HitId::PROC_NOME[i]);
+            if ok {
+                self.processi_in_vista[i] = Some((p.nome.clone(), p.fase));
+            }
             self.icona_app(&format!("pid:{}", p.pid), r(sx + 8.0, cy - 11.0, 22.0, 22.0), [90, 90, 110], "app-window");
-            self.testo(&nome_processo(&p.nome), r(sx + 40.0, ry, 150.0, 32.0), 12.5, S, Sx, bianco(T1));
+            let nome = nome_processo(&p.nome);
+            let fine = self.car.larghezza(&nome, 12.5, S).min(140.0);
+            self.testo(&nome, r(sx + 40.0, ry, 140.0, 32.0), 12.5, S, Sx, bianco(T1));
+            self.freccia_fuori(sx + 40.0 + fine + 10.0, cy, hn);
             // Barra e valore
             let (bx, bw) = (sx + 200.0, 130.0);
             let v = if ram { p.mb } else { p.cpu };
@@ -1339,10 +1369,60 @@ impl Renderer {
                 self.testo(t, q, 11.5, S, Centro, ink);
             });
             self.zona(ok && p.fase != Fase::Chiede, q, id);
-            if ok {
-                self.processi_in_vista[i] = Some((p.nome.clone(), p.fase));
+        }
+    }
+
+    /// Accanto a un nome, col mouse sopra: il clic porta alla sua finestra.
+    fn freccia_fuori(&self, x: f32, cy: f32, h: f32) {
+        if h > 0.01 {
+            self.icona("arrow-square-out", x + 2.0 * h, cy, 13.0, bianco(0.8 * h));
+        }
+    }
+
+    /// Il meteo delle prossime ore e dei prossimi giorni.
+    fn previsioni(&mut self, ok: bool, sx: f32, dx: f32, y: f32, m: &MotionState, d: &AppData) {
+        let (me, cy) = (&d.weather, y + 5.0);
+        let h = m.hover[HitId::ProcEsci as usize];
+        self.cerchio(sx + 11.0, cy, 13.0, bianco(0.08 + 0.10 * h));
+        self.icona("caret-left!", sx + 11.0, cy, 14.0, bianco(T2 + 0.35 * h));
+        self.zona(ok, r(sx - 4.0, cy - 15.0, 30.0, 30.0), HitId::ProcEsci);
+        let t = tr("Cambia città");
+        let w = self.car.larghezza(t, 11.5, S) + 24.0;
+        let (q, h) = (r(dx - w, cy - 13.0, w, 26.0), m.hover[HitId::Citta as usize]);
+        self.pieno(q, 13.0, bianco(0.08 + 0.10 * h));
+        self.testo(t, q, 11.5, S, Centro, bianco(T2 + 0.35 * h));
+        self.zona(ok, q, HitId::Citta);
+        let titolo = if me.available { format!("{} · {}°, {}", me.city, gradi(me.temp_c), crate::monitors::wmo_desc(me.wmo_code)) } else { tr("Meteo").into() };
+        self.testo(&titolo, D2D_RECT_F { left: sx + 32.0, top: y - 5.0, right: dx - w - 10.0, bottom: y + 15.0 }, 14.0, S, Sx, bianco(T1));
+        if me.ore.is_empty() && me.giorni.is_empty() {
+            self.testo(tr("Previsioni in arrivo…"), r(sx, y + 70.0, dx - sx, 24.0), 12.5, M, Centro, bianco(T3));
+            return;
+        }
+        let (alto, base) = (y + 26.0, self.alfa);
+        if !me.ore.is_empty() {
+            let q = r(sx, alto, dx - sx, 70.0);
+            self.tessera(q, 18.0, 0.0);
+            let passo = (dx - sx - 12.0) / me.ore.len() as f32;
+            for (i, (ora, codice, giorno, t)) in me.ore.iter().enumerate() {
+                let x = sx + 6.0 + passo * i as f32;
+                let (ico, c) = meteo(*codice, *giorno);
+                self.testo(&ora_intera(*ora), r(x, alto + 7.0, passo, 15.0), 10.5, M, Centro, bianco(T2));
+                self.icona(ico, x + passo * 0.5, alto + 34.0, 19.0, col(c, 1.0));
+                self.testo(&format!("{}°", gradi(*t)), r(x, alto + 47.0, passo, 17.0), 12.5, S, Centro, bianco(T1));
             }
         }
+        let (alto, vuoto) = (alto + 78.0, 8.0);
+        let passo = (dx - sx + vuoto) / me.giorni.len().max(1) as f32;
+        for (i, (giorno, codice, min, max)) in me.giorni.iter().enumerate() {
+            let q = r(sx + passo * i as f32, alto, passo - vuoto, 62.0);
+            self.alfa = base * cascata(m, i);
+            self.tessera(q, 16.0, 0.0);
+            let (ico, c) = meteo(*codice, true);
+            self.testo(crate::monitors::giorno(*giorno as usize), D2D_RECT_F { left: q.left + 11.0, top: alto + 8.0, right: q.right - 30.0, bottom: alto + 26.0 }, 12.0, S, Sx, bianco(T1));
+            self.icona(ico, q.right - 20.0, alto + 18.0, 19.0, col(c, 1.0));
+            self.testo(&format!("{}° / {}°", gradi(*min), gradi(*max)), D2D_RECT_F { left: q.left + 11.0, top: alto + 36.0, right: q.right - 6.0, bottom: alto + 54.0 }, 11.5, M, Sx, bianco(T2));
+        }
+        self.alfa = base;
     }
 
     /// Andamento con riempimento sfumato; la scala arriva almeno fino a `cima`.

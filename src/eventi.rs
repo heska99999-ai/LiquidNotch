@@ -29,7 +29,8 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetKnownFolderPath, KNOWN_FOLDER_FLAG};
 
 use crate::lingua::{decimale, tf, tr};
-use crate::state::SharedData;
+use crate::finestre::Chi;
+use crate::state::{ActiveTab, SharedData};
 use crate::theme::{ARANCIO, ACCENTO, VERDE, ROSSO, VIOLA};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -160,14 +161,50 @@ pub struct Evento {
     pub tipo: Tipo,
     pub titolo: String,
     pub sotto: String,
-    /// Cosa aprire con un clic (file o unità); vuoto = apre il pannello.
+    /// Cosa aprire con un clic (file, unità, conversazione) o chi è stato: vedi `dove`.
     pub apri: String,
     pub quando: Instant,
     /// Anteprima al posto dell'icona
     pub mini: Option<(u64, Arc<crate::appunti::Miniatura>)>,
 }
 
+/// Dove porta un clic su un avviso.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Dove {
+    /// Si chiude e basta: non c'è altro da vedere
+    Niente,
+    Scheda(ActiveTab),
+    /// Il Centro con le uscite audio e il volume delle app
+    Uscite,
+    Programmi,
+    Aggiornamenti,
+    Novita,
+    /// Chi sta suonando
+    Lettore,
+    Finestra(Chi),
+    Apri(String),
+    Impostazioni(&'static str),
+}
+
 impl Evento {
+    pub fn dove(&self) -> Dove {
+        match self.tipo {
+            Tipo::Brano => Dove::Lettore,
+            Tipo::Audio => Dove::Uscite,
+            Tipo::MicAcceso | Tipo::MicSpento => Dove::Scheda(ActiveTab::ControlCenter),
+            Tipo::UsaMic | Tipo::UsaCam => Dove::Finestra(Chi::Usa { chiave: self.apri.clone(), webcam: self.tipo == Tipo::UsaCam }),
+            Tipo::Allarme => Dove::Programmi,
+            Tipo::Partita => Dove::Scheda(ActiveTab::Monitor),
+            Tipo::Quota => Dove::Scheda(ActiveTab::Agenti),
+            Tipo::InCarica | Tipo::Staccata | Tipo::Scarica => Dove::Impostazioni("ms-settings:batterysaver"),
+            Tipo::Aggiorna => Dove::Aggiornamenti,
+            Tipo::Aggiornato => Dove::Novita,
+            Tipo::Sblocco => Dove::Scheda(ActiveTab::Casa),
+            _ if !self.apri.is_empty() => Dove::Apri(self.apri.clone()),
+            _ => Dove::Niente,
+        }
+    }
+
     pub fn misura(&self) -> (f32, f32) {
         let n = self.titolo.chars().count().max(self.sotto.chars().count() * 9 / 10) as f32;
         if self.tipo.breve() {
@@ -434,7 +471,7 @@ pub fn nome_da_chiave(chiave: &str) -> String {
     n.strip_prefix("Windows").filter(|s| !s.is_empty()).unwrap_or(n).to_string()
 }
 
-/// Chi sta usando la risorsa. Le voci più vecchie dell'accensione sono residui di spegnimenti bruschi.
+/// Chi sta usando la risorsa, come lo scrive Windows. Le voci più vecchie dell'accensione sono residui di spegnimenti bruschi.
 fn in_uso(risorsa: &str, accensione: u64) -> Option<String> {
     let base = format!("Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\{risorsa}");
     for ramo in [base.clone(), format!("{base}\\NonPackaged")] {
@@ -449,9 +486,8 @@ fn in_uso(risorsa: &str, accensione: u64) -> Option<String> {
             }
             let app = fino_a_zero(&b);
             if quando(k, &app, "LastUsedTimeStop") == Some(0) && quando(k, &app, "LastUsedTimeStart").is_some_and(|t| t > accensione) {
-                let nome = nome_da_chiave(&app);
-                if !nome.to_lowercase().contains("liquidnotch") {
-                    trovato = Some(nome);
+                if !nome_da_chiave(&app).to_lowercase().contains("liquidnotch") {
+                    trovato = Some(app);
                     break;
                 }
             }
@@ -586,7 +622,8 @@ pub fn avvia(data: SharedData) {
             }
 
             if giro % 16 == 12 {
-                let ora = [in_uso("microphone", accensione), in_uso("webcam", accensione)];
+                let chi = [in_uso("microphone", accensione), in_uso("webcam", accensione)];
+                let ora = [0, 1].map(|i: usize| chi[i].as_deref().map(nome_da_chiave));
                 let prima = data.lock().map(|g| g.in_uso.clone()).unwrap_or_default();
                 if ora != prima {
                     if let Ok(mut g) = data.lock() {
@@ -595,7 +632,7 @@ pub fn avvia(data: SharedData) {
                     crate::sveglia();
                     for (i, (t, s)) in [(Tipo::UsaMic, tr("Sta usando il microfono")), (Tipo::UsaCam, tr("Sta usando la webcam"))].into_iter().enumerate() {
                         if let Some(n) = ora[i].as_ref().filter(|_| ora[i] != prima[i]) {
-                            annuncia(&data, t, n.clone(), s, "");
+                            annuncia(&data, t, n.clone(), s, chi[i].clone().unwrap_or_default());
                         }
                     }
                 }
@@ -614,6 +651,22 @@ mod tests {
             assert!(incompleto(n), "{n}");
         }
         assert!(!incompleto("foto.partenza.jpg"));
+    }
+
+    #[test]
+    fn ogni_avviso_porta_al_posto_giusto() {
+        let dove = |tipo, apri: &str| Evento { id: 1, tipo, titolo: String::new(), sotto: String::new(), apri: apri.into(), quando: Instant::now(), mini: None }.dove();
+        assert_eq!(dove(Tipo::Brano, ""), Dove::Lettore);
+        assert_eq!(dove(Tipo::Audio, ""), Dove::Uscite);
+        assert_eq!(dove(Tipo::Allarme, ""), Dove::Programmi);
+        assert_eq!(dove(Tipo::UsaCam, "C:#a.exe"), Dove::Finestra(Chi::Usa { chiave: "C:#a.exe".into(), webcam: true }));
+        for t in [Tipo::Disco, Tipo::Scaricato, Tipo::Schermata, Tipo::T3Finito, Tipo::T3Errore, Tipo::T3Aspetta] {
+            assert_eq!(dove(t, "x"), Dove::Apri("x".into()), "{t:?}");
+        }
+        // Qui non c'è niente da aprire: niente pannello a caso
+        for t in [Tipo::Maiusc, Tipo::MaiuscVia, Tipo::DiscoVia, Tipo::Controller, Tipo::ControllerVia] {
+            assert_eq!(dove(t, ""), Dove::Niente, "{t:?}");
+        }
     }
 
     #[test]

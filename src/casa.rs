@@ -74,6 +74,11 @@ pub fn porta(d: &AppData, i: usize) -> Option<ActiveTab> {
     scelte(d).get(i).and_then(|v| porta_di(*v, d))
 }
 
+/// Quella casella è il meteo: porta alle previsioni.
+pub fn e_meteo(d: &AppData, i: usize) -> bool {
+    scelte(d).get(i) == Some(&Meteo)
+}
+
 fn carta(v: Voce, d: &AppData) -> Carta<'_> {
     let g = &d.gpu;
     let quota = |p: i32| if p >= 90 { ARANCIO } else { BIANCO };

@@ -1001,7 +1001,7 @@ pub fn porta_davanti_programma(exe: &str) {
     }
 }
 
-fn porta_davanti(h: HWND) {
+pub fn porta_davanti(h: HWND) {
     unsafe {
         if IsIconic(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);

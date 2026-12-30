@@ -7,7 +7,7 @@ mod brightness;
 #[path = "config.rs"]
 pub(crate) mod config;
 #[path = "media.rs"]
-mod media;
+pub mod media;
 #[path = "notifications.rs"]
 pub(crate) mod notifications;
 #[path = "timer.rs"]
@@ -387,16 +387,21 @@ fn read_network_octets() -> Option<(u64, u64)> {
 /// Orologio a 12 ore
 pub static ORE12: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 0 = domenica
+pub fn giorno(i: usize) -> &'static str {
+    let n = if crate::lingua::italiano() { ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"] } else { ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] };
+    n.get(i).copied().unwrap_or("")
+}
+
 pub fn read_clock() -> (String, String) {
     let st = unsafe { GetLocalTime() };
     let it = crate::lingua::italiano();
-    let days = if it { ["Dom", "Lun", "Mar", "Mer", "Gio", "Ven", "Sab"] } else { ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] };
     let months = if it {
         ["gen", "feb", "mar", "apr", "mag", "giu", "lug", "ago", "set", "ott", "nov", "dic"]
     } else {
         ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
     };
-    let day = days.get(st.wDayOfWeek as usize).copied().unwrap_or("");
+    let day = giorno(st.wDayOfWeek as usize);
     let mon = months.get((st.wMonth as usize).wrapping_sub(1)).copied().unwrap_or("");
     let hhmm = if ORE12.load(std::sync::atomic::Ordering::Relaxed) {
         format!("{}:{:02}", (st.wHour + 11) % 12 + 1, st.wMinute)
@@ -436,10 +441,14 @@ pub fn wmo_desc(code: i32) -> &'static str {
     }
 }
 
+/// Quante ore e quanti giorni di previsioni.
+pub const ORE: usize = 8;
+pub const GIORNI: usize = 5;
+
 fn fetch_weather() -> Option<WeatherInfo> {
     let l = crate::luogo::carica()?;
     let url = format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1",
+        "https://api.open-meteo.com/v1/forecast?latitude={}&longitude={}&current=temperature_2m,apparent_temperature,relative_humidity_2m,is_day,weather_code,wind_speed_10m&hourly=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=6",
         l.lat, l.lon
     );
     let resp = ureq::get(&url)
@@ -447,7 +456,18 @@ fn fetch_weather() -> Option<WeatherInfo> {
         .set("User-Agent", concat!("LiquidNotch/", env!("CARGO_PKG_VERSION")))
         .call()
         .ok()?;
-    let v: serde_json::Value = resp.into_json().ok()?;
+    leggi_meteo(&resp.into_json().ok()?, l.nome)
+}
+
+/// Domenica = 0, da "2026-12-30".
+fn della_settimana(data: &str) -> Option<u8> {
+    let mut p = data.split(['-', 'T']).map_while(|s| s.parse::<usize>().ok());
+    let (a, m, g) = (p.next()?, p.next()?, p.next()?);
+    let a = if m < 3 { a - 1 } else { a };
+    Some(((a + a / 4 - a / 100 + a / 400 + [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4].get(m.checked_sub(1)?)? + g) % 7) as u8)
+}
+
+fn leggi_meteo(v: &serde_json::Value, citta: String) -> Option<WeatherInfo> {
     let cur = v.get("current")?;
     let daily = v.get("daily")?;
     let temp = cur.get("temperature_2m")?.as_f64()?.round() as i32;
@@ -470,9 +490,25 @@ fn fetch_weather() -> Option<WeatherInfo> {
         .get(0)?
         .as_f64()?
         .round() as i32;
+    // Una ogni due ore, a partire dalla prossima
+    let n = |x: &serde_json::Value| x.as_f64().map(|x| x.round() as i32);
+    let per_ora = v.get("hourly");
+    let ore = per_ora.and_then(|h| {
+        let adesso = cur.get("time")?.as_str()?;
+        let i = h["time"].as_array()?.iter().position(|t| t.as_str().is_some_and(|t| t > adesso))?;
+        Some((0..ORE).map_while(|k| {
+            let i = i + 2 * k;
+            Some((h["time"][i].as_str()?.get(11..13)?.parse().ok()?, n(&h["weather_code"][i])?, n(&h["is_day"][i])? != 0, n(&h["temperature_2m"][i])?))
+        }).collect::<Vec<_>>())
+    }).unwrap_or_default();
+    let giorni: Vec<_> = (1..=GIORNI).map_while(|i| {
+        Some((della_settimana(daily["time"][i].as_str()?)?, n(&daily["weather_code"][i])?, n(&daily["temperature_2m_min"][i])?, n(&daily["temperature_2m_max"][i])?))
+    }).collect();
     Some(WeatherInfo {
+        ore: ore.into(),
+        giorni: giorni.into(),
         available: true,
-        city: l.nome,
+        city: citta,
         temp_c: temp,
         feels_like_c: feels,
         min_c,
@@ -565,7 +601,7 @@ fn cerca_temperatura(dati: &[u8], ora: u64) -> Option<i32> {
     None
 }
 
-fn set_toast(data: &SharedData, msg: impl Into<String>) {
+pub fn set_toast(data: &SharedData, msg: impl Into<String>) {
     if let Ok(mut guard) = data.lock() {
         guard.action_toast = msg.into();
         guard.toast_seq = guard.toast_seq.wrapping_add(1);
@@ -940,6 +976,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                         }
                         crate::sveglia();
                     }
+                    BackendCommand::Finestra(chi) => crate::finestre::vai(chi, &data),
                     BackendCommand::ApriFile(cosa) => {
                         shell_open(&cosa);
                     }
@@ -971,6 +1008,24 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legge_le_previsioni() {
+        let ore: Vec<String> = (0..48).map(|i| format!("2026-12-{:02}T{:02}:00", 30 + i / 24, i % 24)).collect();
+        let v = serde_json::json!({
+            "current": { "time": "2026-12-30T09:15", "temperature_2m": 4.4, "relative_humidity_2m": 80, "wind_speed_10m": 7.0, "weather_code": 45, "is_day": 1 },
+            "hourly": { "time": ore, "temperature_2m": (0..48).collect::<Vec<_>>(), "weather_code": vec![3; 48], "is_day": vec![1; 48] },
+            "daily": { "time": ["2026-12-30", "2026-12-31", "2027-01-01"], "weather_code": [45, 61, 0], "temperature_2m_min": [1.0, 2.0, -3.4], "temperature_2m_max": [5.0, 6.0, 7.0] },
+        });
+        let w = leggi_meteo(&v, "Roma".into()).unwrap();
+        assert_eq!((w.temp_c, w.min_c, w.max_c, w.ore.len()), (4, 1, 5, ORE));
+        assert_eq!((w.ore[0], w.ore[7].0), ((10, 3, true, 10), 0));
+        // Mercoledì 30: domani è giovedì, poi venerdì
+        assert_eq!(w.giorni[..], [(4, 61, 2, 6), (5, 0, -3, 7)]);
+        // Senza previsioni resta il meteo di adesso
+        let solo = serde_json::json!({ "current": v["current"], "daily": v["daily"] });
+        assert!(leggi_meteo(&solo, String::new()).is_some_and(|w| w.ore.is_empty()));
+    }
 
     #[test]
     fn legge_la_temperatura_da_afterburner() {

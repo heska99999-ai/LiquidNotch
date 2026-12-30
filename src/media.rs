@@ -395,7 +395,8 @@ pub fn spawn_media_worker(data: SharedData, rx: Receiver<MediaCommand>) {
                         }
                     }
                     if let Ok(app_id) = sess.SourceAppUserModelId() {
-                        info.source_app = clean_app_name(&app_id.to_string());
+                        info.app = app_id.to_string();
+                        info.source_app = clean_app_name(&info.app);
                     }
 
                     let props_opt = sess

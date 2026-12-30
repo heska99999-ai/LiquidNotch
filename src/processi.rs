@@ -33,6 +33,8 @@ pub struct Processo {
     pub cpu: f32,
     pub mb: f32,
     pub protetto: bool,
+    /// Ha una finestra da portare davanti
+    pub finestra: bool,
     pub fase: Fase,
 }
 
@@ -154,6 +156,7 @@ pub fn avvia(data: SharedData) {
                 c.retain(|(n, q, _)| gruppi.contains_key(n) && q.elapsed().as_secs() < 25);
                 c.clone()
             }).unwrap_or_default();
+            let finestre = crate::finestre::con_finestra();
             let mut v: Vec<Processo> = gruppi.iter().map(|(n, g)| {
                 let m = media.entry(n.clone()).or_insert(g.0);
                 *m += (g.0 - *m) * 0.55;
@@ -163,6 +166,7 @@ pub fn avvia(data: SharedData) {
                     cpu: *m,
                     mb: g.1 as f32 / 1_048_576.0,
                     protetto: PROTETTI.contains(&n.to_lowercase().as_str()),
+                    finestra: g.4.iter().any(|p| finestre.contains(p)),
                     fase: chiusure.iter().find(|c| c.0 == *n).map_or(Fase::Niente, |c| {
                         if !c.2 || c.1.elapsed().as_secs_f32() > 3.0 { Fase::Forza } else { Fase::Chiede }
                     }),
@@ -188,6 +192,11 @@ pub fn avvia(data: SharedData) {
     });
 }
 
+/// I processi di una riga dell'elenco.
+pub fn di(nome: &str) -> Vec<u32> {
+    GRUPPI.lock().ok().and_then(|g| g.as_ref()?.get(nome).cloned()).unwrap_or_default()
+}
+
 struct Cerca<'a> {
     pid: &'a [u32],
     trovate: u32,
@@ -209,7 +218,7 @@ pub fn chiudi(nome: &str, fase: Fase) {
     if PROTETTI.contains(&nome.to_lowercase().as_str()) {
         return;
     }
-    let pid = GRUPPI.lock().ok().and_then(|g| g.as_ref()?.get(nome).cloned()).unwrap_or_default();
+    let pid = di(nome);
     match fase {
         Fase::Chiede => {}
         Fase::Niente => {
