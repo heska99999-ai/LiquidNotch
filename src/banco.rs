@@ -668,7 +668,8 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("centro", true, ActiveTab::ControlCenter, None), ("centro_acceso", true, ActiveTab::ControlCenter, Some(HitId::Sveglio)),
         ("sistema", true, ActiveTab::Monitor, Some(HitId::ProcApri)), ("processi", true, ActiveTab::Monitor, Some(HitId::ProcVia0)),
         ("processi_nome", true, ActiveTab::Monitor, Some(HitId::ProcNome1)), ("previsioni", true, ActiveTab::Monitor, Some(HitId::Citta)), ("media_apri", true, ActiveTab::Media, Some(HitId::MediaApri)),
-        ("timer", true, ActiveTab::Timer, Some(HitId::MinutiPiu)), ("timer_corre", true, ActiveTab::Timer, None),
+        ("timer", true, ActiveTab::Timer, Some(HitId::MinutiPiu)), ("timer_corre", true, ActiveTab::Timer, None), ("timer_scrive", true, ActiveTab::Timer, None), ("timer_ora", true, ActiveTab::Timer, None), ("timer_no", true, ActiveTab::Timer, None), ("timer_lungo", true, ActiveTab::Timer, None), ("timer_finito", false, ActiveTab::Timer, None),
+        ("scarica", false, ActiveTab::ControlCenter, None), ("scarica_su", false, ActiveTab::ControlCenter, Some(HitId::Bolla)), ("scarica_due", false, ActiveTab::ControlCenter, None), ("scarica_due_su", false, ActiveTab::ControlCenter, Some(HitId::Bolla1)),
         ("appunti_vuoti", true, ActiveTab::Appunti, None), ("appunti", true, ActiveTab::Appunti, Some(HitId::Rit1)), ("copiato", true, ActiveTab::Appunti, None), ("agenti", true, ActiveTab::Agenti, None), ("agenti_molti", true, ActiveTab::Agenti, None),
         ("notifiche", true, ActiveTab::ControlCenter, None),
         ("gruppi", true, ActiveTab::ControlCenter, None), ("gruppo_aperto", true, ActiveTab::ControlCenter, None), ("scarta", true, ActiveTab::ControlCenter, None), ("vuote", true, ActiveTab::ControlCenter, None),
@@ -725,7 +726,22 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 d.processi = vec![proc("cod", 31.0, 9120.0, false, Fase::Niente), proc("chrome", 6.4, 2210.0, false, Fase::Chiede), proc("Discord", 2.1, 812.0, false, Fase::Forza), proc("dwm", 1.4, 190.0, true, Fase::Niente)];
             }
             "timer_corre" => (d.timer.running, d.timer.remaining_secs) = (true, 1187),
-            "appunti_vuoti" => d.timer.running = false,
+            "timer_scrive" | "timer_ora" | "timer_no" => {
+                let t = match nome { "timer_scrive" => "20 pizza", "timer_ora" => "a very long note about the call with Anna 18:30 ", _ => "pizza" };
+                m.scrive = Some(crate::animation::Scrive { testo: t.into(), no: nome == "timer_no" });
+            }
+            "timer_lungo" => (m.scrive, d.timer) = (None, crate::state::TimerState { running: true, remaining_secs: 5025, total_secs: 5400, finished_seq: 0, etichetta: "Sunday roast".into() }),
+            "timer_finito" => (d.timer.running, d.timer.finished_seq) = (false, 1),
+            "scarica" | "scarica_su" | "scarica_due" | "scarica_due_su" => {
+                let s = |n: &str, mb: u64| crate::eventi::Scarico { nome: n.into(), percorso: n.into(), byte: mb << 20, al_secondo: 12.4e6 };
+                (d.t3, d.finite) = (Vec::new(), Vec::new());
+                d.scarichi = vec![s("holiday-photos.zip", 184)];
+                if nome.starts_with("scarica_due") {
+                    d.scarichi.push(s("", 40));
+                    (d.timer.running, d.timer.remaining_secs) = (true, 1187);
+                }
+            }
+            "appunti_vuoti" => (d.timer.running, d.scarichi) = (false, Vec::new()),
             "appunti" => {
                 let v = |i: usize, c: Cosa, a: &str| Ritaglio { id: i as u64 + 1, anteprima: a.into(), cosa: c, quando: Instant::now() };
                 d.appunti = testi.iter().enumerate().map(|(i, t)| v(i, Cosa::Testo((*t).into()), t)).collect();

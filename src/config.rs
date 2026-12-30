@@ -208,7 +208,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Le impostazioni della 1.2.1, tutte diverse da quelle di partenza. Chi aggiorna deve ritrovarle una per una:
+    /// Le impostazioni della 1.2.1, e in fondo quelle arrivate dopo, tutte diverse da quelle di partenza. Chi aggiorna deve ritrovarle una per una:
     /// se questa prova fallisce si è cambiato nome o significato a qualcosa, e va convertito in `sistema_valori`.
     const DELLA_1_2_1: &str = r#"{"style":"BezelNotch","glass_theme":"Crystal","pinned":true,"autostart":true,"hide_in_fullscreen":false,"capturable":true,
         "avvisi":false,"t3":false,"appunti":false,"partite":false,"allarme_gpu":70,"allarme_cpu":75,"lingua":"Italiano","ore12":true,"fahrenheit":true,
@@ -216,7 +216,8 @@ mod tests {
         "parole":true,"bolla":{"timer":false,"notifiche":false,"t3":false,"ripiano":false},"luminosita":true,
         "schede":{"casa":false,"media":false,"sistema":false,"timer":false,"ripiano":false,"agenti":false},"banner":false,"durata":"Lunga",
         "avvisa":{"brani":false,"dispositivi":false,"scaricati":false,"tasti":false,"privacy":false,"schermate":false,"saluto":false,"agenti":false,"attesa":false,"batteria":true},
-        "prestazioni":"Risparmio","vetro_vivo":false,"antigravity":false,"animazioni":false,"aggiornamenti":false,"annunciata":"1.2.1"}"#;
+        "prestazioni":"Risparmio","vetro_vivo":false,"antigravity":false,"animazioni":false,"aggiornamenti":false,"annunciata":"1.2.1",
+        "chiedono":false,"rispondi":false,"rispondi_codex":true,"testo":false,"scorciatoia_testo":1,"scorciatoia_notifiche":2,"scorciatoia_microfono":1,"scorciatoia_aspetta":2}"#;
 
     #[test]
     fn un_aggiornamento_non_tocca_le_scelte() {

@@ -317,6 +317,73 @@ pub fn incompleto(nome: &str) -> bool {
         || [".crdownload", ".part", ".partial", ".tmp", ".download", ".opdownload", ".aria2", ".!ut"].iter().any(|e| n.ends_with(e))
 }
 
+/// Un file che il browser sta ancora scrivendo.
+fn parziale(nome: &str) -> bool {
+    let n = nome.to_lowercase();
+    [".crdownload", ".part", ".partial", ".download", ".opdownload", ".aria2", ".!ut"].iter().any(|e| n.ends_with(e))
+}
+
+/// Il nome che avrà alla fine. Vuoto se il browser non l'ha ancora deciso ("Non confermato 81223.crdownload").
+fn nome_finale(nome: &str, altri: &HashSet<String>) -> String {
+    let n = nome.rsplit_once('.').map_or(nome, |x| x.0);
+    // Firefox scrive "foto.k3Jx9QaZ.zip.part" accanto a un "foto.zip" vuoto
+    let p: Vec<&str> = n.split('.').collect();
+    if p.len() >= 3 && p[p.len() - 2].len() == 8 && p[p.len() - 2].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+        let senza = format!("{}.{}", p[..p.len() - 2].join("."), p[p.len() - 1]);
+        if altri.contains(&senza) {
+            return senza;
+        }
+    }
+    let numerato = !n.contains('.') && n.rsplit_once(' ').is_some_and(|(_, c)| c.len() >= 4 && c.bytes().all(|b| b.is_ascii_digit()));
+    if numerato { String::new() } else { n.to_string() }
+}
+
+/// Un download che sta crescendo.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scarico {
+    /// Vuoto finché il browser non sa come chiamarlo
+    pub nome: String,
+    pub percorso: String,
+    pub byte: u64,
+    pub al_secondo: f32,
+}
+
+impl Scarico {
+    pub fn come_va(&self) -> String {
+        if self.al_secondo < 1024.0 { peso(self.byte) } else { format!("{} · {}/s", peso(self.byte), peso(self.al_secondo as u64)) }
+    }
+}
+
+/// Quanto è cresciuto un file non finito.
+struct Crescita {
+    byte: u64,
+    guardato: Instant,
+    /// Da quando cresce, e l'ultima volta che l'ha fatto
+    cresce: Option<(Instant, Instant)>,
+    al_secondo: f32,
+}
+
+impl Crescita {
+    fn nuova(byte: u64, ora: Instant) -> Self {
+        Self { byte, guardato: ora, cresce: None, al_secondo: 0.0 }
+    }
+
+    fn passo(&mut self, byte: u64, ora: Instant) {
+        let dt = ora.duration_since(self.guardato).as_secs_f32().max(0.05);
+        let v = byte.saturating_sub(self.byte) as f32 / dt;
+        self.al_secondo = if self.cresce.is_none() { v } else { self.al_secondo + (v - self.al_secondo) * 0.3 };
+        if byte > self.byte {
+            self.cresce = Some((self.cresce.map_or(self.guardato, |c| c.0), ora));
+        }
+        (self.byte, self.guardato) = (byte, ora);
+    }
+
+    /// Quelli che finiscono subito non meritano una bolla. Quelli in pausa o abbandonati nemmeno.
+    fn in_corso(&self, ora: Instant) -> bool {
+        self.cresce.is_some_and(|(da, a)| a.duration_since(da) >= Duration::from_millis(1900) && ora.duration_since(a) < Duration::from_secs(8))
+    }
+}
+
 fn file_in(dir: &Path) -> HashSet<String> {
     std::fs::read_dir(dir)
         .into_iter()
@@ -324,7 +391,7 @@ fn file_in(dir: &Path) -> HashSet<String> {
         .flatten()
         .filter(|f| f.file_type().is_ok_and(|t| t.is_file()))
         .map(|f| f.file_name().to_string_lossy().into_owned())
-        .filter(|n| !incompleto(n))
+        .filter(|n| !incompleto(n) || parziale(n))
         .collect()
 }
 
@@ -351,12 +418,42 @@ struct Scaricati {
     mtime: Option<SystemTime>,
     noti: HashSet<String>,
     attesa: HashMap<String, Instant>,
+    parziali: HashMap<String, Crescita>,
 }
 
 impl Scaricati {
     fn nuovo(dir: PathBuf) -> Self {
         let mtime = std::fs::metadata(&dir).and_then(|m| m.modified()).ok();
-        Self { noti: file_in(&dir), dir, mtime, attesa: HashMap::new() }
+        let mut s = Self { noti: HashSet::new(), dir, mtime, attesa: HashMap::new(), parziali: HashMap::new() };
+        s.noti = s.rileggi();
+        s
+    }
+
+    /// I file finiti; quelli a metà si tengono d'occhio a parte.
+    fn rileggi(&mut self) -> HashSet<String> {
+        let (a_meta, finiti): (HashSet<_>, HashSet<_>) = file_in(&self.dir).into_iter().partition(|n| parziale(n));
+        self.parziali.retain(|n, _| a_meta.contains(n));
+        for n in a_meta {
+            let b = std::fs::metadata(self.dir.join(&n)).map_or(0, |m| m.len());
+            self.parziali.entry(n).or_insert_with(|| Crescita::nuova(b, Instant::now()));
+        }
+        finiti
+    }
+
+    /// Quelli in corso adesso, dal più grosso. Va chiamata dopo `controlla`, che li trova.
+    fn in_corso(&mut self, ora: Instant) -> Vec<Scarico> {
+        let mut v = Vec::new();
+        for (n, c) in &mut self.parziali {
+            let p = self.dir.join(n);
+            // La cartella dice una dimensione vecchia: va chiesta al file
+            let Ok(b) = std::fs::metadata(&p).map(|m| m.len()) else { continue };
+            c.passo(b, ora);
+            if c.in_corso(ora) {
+                v.push(Scarico { nome: nome_finale(n, &self.noti), percorso: p.to_string_lossy().into_owned(), byte: b, al_secondo: c.al_secondo });
+            }
+        }
+        v.sort_by(|a, b| b.byte.cmp(&a.byte).then_with(|| a.percorso.cmp(&b.percorso)));
+        v
     }
 
     fn controlla(&mut self) -> Vec<(String, PathBuf, u64)> {
@@ -364,7 +461,7 @@ impl Scaricati {
         let mtime = std::fs::metadata(&self.dir).and_then(|m| m.modified()).ok();
         if mtime != self.mtime {
             self.mtime = mtime;
-            let ora = file_in(&self.dir);
+            let ora = self.rileggi();
             for n in ora.difference(&self.noti) {
                 self.attesa.insert(n.clone(), Instant::now());
             }
@@ -598,6 +695,16 @@ pub fn avvia(data: SharedData) {
                 for (nome, percorso, b) in scaricati.as_mut().map(|s| s.controlla()).unwrap_or_default() {
                     annuncia(&data, Tipo::Scaricato, nome, tf("Scaricato · {}", &[&peso(b)]), percorso.to_string_lossy());
                 }
+                let in_corso = scaricati.as_mut().map(|s| s.in_corso(Instant::now())).unwrap_or_default();
+                let cambiati = data.lock().is_ok_and(|mut g| {
+                    let quali = |v: &[Scarico]| v.iter().map(|s| s.percorso.clone()).collect::<Vec<_>>();
+                    let diversi = quali(&g.scarichi) != quali(&in_corso);
+                    g.scarichi = in_corso;
+                    diversi
+                });
+                if cambiati {
+                    crate::sveglia();
+                }
             }
 
             // Sui PC fissi non c'è niente da guardare
@@ -698,5 +805,48 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         assert_eq!(v, ["gioco.zip"]);
         assert!(s.controlla().is_empty());
+    }
+
+    #[test]
+    fn segue_i_download_che_crescono() {
+        let d = std::env::temp_dir().join(format!("notch-cresce-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // Uno abbandonato mesi fa: non cresce e non si vede mai
+        std::fs::write(d.join("vecchio.iso.crdownload"), [0; 50]).unwrap();
+        let mut s = Scaricati::nuovo(d.clone());
+        assert!(s.noti.is_empty(), "quelli a metà non sono file finiti");
+        let f = d.join("gioco.zip.crdownload");
+        std::fs::write(&f, []).unwrap();
+        s.mtime = None;
+        s.controlla();
+        let t0 = Instant::now();
+        let mut a = |sec: u64, mb: usize| {
+            std::fs::write(&f, vec![0; mb << 20]).unwrap();
+            s.in_corso(t0 + Duration::from_secs(sec))
+        };
+        assert!(a(1, 2).is_empty(), "appena partito");
+        assert!(a(2, 4).is_empty() || a(3, 6).len() == 1);
+        let v = a(4, 8);
+        assert_eq!((v.len(), v[0].nome.as_str(), v[0].byte), (1, "gioco.zip", 8 << 20));
+        assert!((1.5e6..2.8e6).contains(&v[0].al_secondo), "{}", v[0].al_secondo);
+        // In pausa: resta ancora un attimo, poi se ne va
+        assert_eq!(a(8, 8).len(), 1);
+        assert!(a(13, 8).is_empty());
+        assert_eq!(a(14, 9).len(), 1, "ripreso");
+        std::fs::remove_file(&f).unwrap();
+        assert!(s.in_corso(t0 + Duration::from_secs(15)).is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn il_nome_che_avra_alla_fine() {
+        let altri = HashSet::from(["foto.zip".to_string()]);
+        let n = |s| nome_finale(s, &altri);
+        assert_eq!(n("gioco.zip.crdownload"), "gioco.zip");
+        assert_eq!(n("Non confermato 812233.crdownload"), "");
+        assert_eq!(n("Unconfirmed 81223.crdownload"), "");
+        assert_eq!(n("foto.k3Jx9QaZ.zip.part"), "foto.zip");
+        assert_eq!(n("ubuntu.24.04.iso.part"), "ubuntu.24.04.iso");
+        assert_eq!(n("Vacanze 2026.zip.crdownload"), "Vacanze 2026.zip");
     }
 }

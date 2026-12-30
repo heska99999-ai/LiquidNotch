@@ -156,7 +156,7 @@ struct Fatti {
     terminale: Vec<(u8, crate::attese::Stato)>,
     antigravity: bool,
     /// Scorciatoie già prese da altri: pannello, testo, notifiche
-    occupate: [bool; 3],
+    occupate: [bool; 5],
     sicuro: bool,
     batteria: bool,
     schermi: Vec<Schermo>,
@@ -241,6 +241,14 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                     if f.occupate[1] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Copia il testo da una zona dello schermo") },
                     Scelta(combinazioni(&scorciatoia::PER_IL_TESTO), c.scorciatoia_testo as usize),
                     Config(|c, i| c.scorciatoia_testo = i as u8)).se(c.testo),
+                Riga::new("microphone", tr("Scorciatoia per il microfono"),
+                    if f.occupate[3] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Lo spegne e lo riaccende, anche in gioco") },
+                    Scelta(combinazioni(&scorciatoia::PER_IL_MICROFONO), c.scorciatoia_microfono as usize),
+                    Config(|c, i| c.scorciatoia_microfono = i as u8)),
+                Riga::new("robot", tr("Scorciatoia per gli agenti"),
+                    if f.occupate[4] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Va da chi ti aspetta, poi al prossimo") },
+                    Scelta(combinazioni(&scorciatoia::PER_CHI_ASPETTA), c.scorciatoia_aspetta as usize),
+                    Config(|c, i| c.scorciatoia_aspetta = i as u8)).se(c.t3),
             ]),
             g("", vec![
                 Riga::new("clock", tr("Orologio"), tr("Formato dell'ora"), Scelta(vec![tr("24 ore"), tr("12 ore")], c.ore12 as usize), Config(|c, i| c.ore12 = i == 1)),
@@ -285,6 +293,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             }
             let mut b = vec![
                 Riga::new("timer", tr("Timer"), tr("Quanto manca, mentre corre"), Interruttore(c.bolla.timer), Config(|c, _| c.bolla.timer = !c.bolla.timer)),
+                Riga::new("download-simple", tr("Download"), tr("Finché scaricano, nella cartella Download"), Interruttore(c.bolla.scarichi), Config(|c, _| c.bolla.scarichi = !c.bolla.scarichi)),
                 Riga::new("tray", tr("Ripiano"), tr("Quanti file ci hai lasciato"), Interruttore(c.bolla.ripiano), Config(|c, _| c.bolla.ripiano = !c.bolla.ripiano)),
                 Riga::new("bell", tr("Notifiche da leggere"), tr("L'icona di chi ha scritto, finché non le apri"), Interruttore(c.bolla.notifiche), Config(|c, _| c.bolla.notifiche = !c.bolla.notifiche)),
             ];
@@ -670,7 +679,7 @@ impl Fin {
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
-        n.occupate = [0, 1, 2].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
+        n.occupate = [0, 1, 2, 3, 4].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
         n.sicuro = self.sicuro.is_some();
         let nuovo = n != self.fatti;

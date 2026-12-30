@@ -133,6 +133,22 @@ pub fn mouse_altrove() -> bool {
     sotto_al_mouse() != ATTUALE.load(Ordering::Relaxed)
 }
 
+/// Il mouse è su un altro schermo, contro il bordo in alto al centro: lì ci si va solo per il notch.
+pub fn lo_cerca() -> bool {
+    let mut p = POINT::default();
+    let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        let h = MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY);
+        h.0 as isize != ATTUALE.load(Ordering::Relaxed) && GetMonitorInfoW(h, &mut i).as_bool() && al_posto_del_notch(p, i.rcMonitor, dpi(h.0 as isize))
+    }
+}
+
+fn al_posto_del_notch(p: POINT, a: RECT, dpi: u32) -> bool {
+    let k = |v: i32| v * dpi as i32 / 96;
+    (a.top..a.top + k(8)).contains(&p.y) && (p.x - (a.left + a.right) / 2).abs() <= k(180)
+}
+
 pub fn attuale() -> HMONITOR {
     match ATTUALE.load(Ordering::Relaxed) {
         0 => unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) },
@@ -169,6 +185,15 @@ mod tests {
 
     fn s(id: &str, left: i32, principale: bool, h: isize) -> Schermo {
         Schermo { id: id.into(), nome: id.into(), sorgente: id.into(), area: RECT { left, top: 0, right: left + 1920, bottom: 1080 }, principale, h }
+    }
+
+    #[test]
+    fn il_bordo_in_alto_chiama_il_notch() {
+        let a = RECT { left: -1920, top: 200, right: 0, bottom: 1280 };
+        let si = |x, y, dpi| al_posto_del_notch(POINT { x, y }, a, dpi);
+        assert!(si(-960, 200, 96) && si(-960 + 180, 207, 96));
+        assert!(!si(-960, 208, 96) && !si(-960 + 181, 200, 96) && !si(-960, 199, 96));
+        assert!(si(-960 + 270, 211, 144), "su uno schermo ingrandito la zona cresce");
     }
 
     #[test]

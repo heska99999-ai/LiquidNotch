@@ -351,7 +351,16 @@ impl Renderer {
                 self.arco(x, y, raggio - 5.0, 1.0, 2.2, bianco(0.16));
                 self.arco(x, y, raggio - 5.0, q, 2.2, col(ACCENTO, 1.0));
                 let min = d.timer.remaining_secs.div_ceil(60);
-                self.testo(&min.to_string(), r(x - 20.0, y - 10.0, 40.0, 20.0), if min > 99 { 9.0 } else { 11.5 }, S, Centro, bianco(T1));
+                let (quanto, corpo) = if min > 99 { (format!("{}h", (min + 30) / 60), 11.0) } else { (min.to_string(), 11.5) };
+                self.testo(&quanto, r(x - 20.0, y - 10.0, 40.0, 20.0), corpo, S, Centro, bianco(T1));
+            }
+            Satellite::Scarichi => {
+                self.arco(x, y, raggio - 4.0, 1.0, 2.4, col(ACCENTO, 0.22));
+                self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(ACCENTO, 1.0)));
+                self.icona("arrow-down!", x, y, raggio * 0.92, bianco(T1));
+                if d.scarichi.len() > 1 {
+                    self.numerino(x, y, raggio, &d.scarichi.len().to_string(), ACCENTO);
+                }
             }
             Satellite::T3(thread) => {
                 let Some((l, come)) = &b.agente else { return };
@@ -422,7 +431,12 @@ impl Renderer {
                 (l.titolo.to_string(), dopo)
             }
             Satellite::Altri(n) => (tf("Altre {} cose in corso", &[n]), String::new()),
-            Satellite::Timer => ("Timer".to_string(), format!("{}:{:02}", d.timer.remaining_secs / 60, d.timer.remaining_secs % 60)),
+            Satellite::Timer => (if d.timer.etichetta.is_empty() { "Timer".to_string() } else { d.timer.etichetta.clone() }, crate::monitors::timer::orologio(d.timer.remaining_secs)),
+            Satellite::Scarichi => match d.scarichi.as_slice() {
+                [] => return,
+                [s] => (if s.nome.is_empty() { tr("Download in corso").to_string() } else { s.nome.clone() }, s.come_va()),
+                v => (tf("{} download in corso", &[&v.len()]), String::new()),
+            },
             Satellite::File => (if d.ripiano.len() == 1 { d.ripiano[0].nome.clone() } else { tf("{} file sul ripiano", &[&d.ripiano.len()]) }, String::new()),
             Satellite::Notifiche => {
                 let nuove: Vec<_> = crate::t3::da_leggere(d).collect();
@@ -517,7 +531,9 @@ impl Renderer {
             TransientHudKind::TimerDone => {
                 let p = (m.phase * 3.2).sin() * 0.06 + 1.0;
                 self.attorno(sx + 24.0, cy, p, m.bell_swing_angle(), || self.icona("timer", sx + 24.0, cy, 18.0, col(ACCENTO, 1.0)));
-                self.testo(tr("Timer terminato"), D2D_RECT_F { left: sx + 42.0, top: alto, right: dx - 18.0, bottom: basso }, 13.0, S, Sx, bianco(T1));
+                let e = &d.timer.etichetta;
+                let detto = if e.is_empty() { tr("Timer terminato").to_string() } else { tf("{} · tempo scaduto", &[e]) };
+                self.testo(&detto, D2D_RECT_F { left: sx + 42.0, top: alto, right: dx - 18.0, bottom: basso }, 13.0, S, Sx, bianco(T1));
             }
         }
     }
@@ -1509,22 +1525,22 @@ impl Renderer {
         let (gx, gy) = (cx + a.sin() * raggio, cy - a.cos() * raggio);
         self.cerchio(gx, gy, 8.0, col(ACCENTO, 0.25));
         self.cerchio(gx, gy, 4.6, bianco(1.0));
-        self.rullo(&m.conto, r(cx - 60.0, cy - 26.0, 120.0, 40.0), 31.0, 500, Centro, bianco(T1));
-        let stato = if t.running { tr("in corso") } else if t.remaining_secs < t.total_secs { tr("in pausa") } else { tr("pronto") };
+        self.rullo(&m.conto, r(cx - 60.0, cy - 26.0, 120.0, 40.0), if t.remaining_secs < 3600 { 31.0 } else { 25.0 }, 500, Centro, bianco(T1));
+        let stato = if !t.etichetta.is_empty() && (t.running || t.remaining_secs < t.total_secs) { t.etichetta.as_str() } else if t.running { tr("in corso") } else if t.remaining_secs < t.total_secs { tr("in pausa") } else { tr("pronto") };
         self.testo(stato, r(cx - 50.0, cy + 14.0, 100.0, 18.0), 11.5, M, Centro, bianco(T2));
 
         // Comandi e durate
         let bx = sx + 184.0;
         let (hs, ps) = (m.hover[HitId::TimerStartPause as usize], m.press[HitId::TimerStartPause as usize]);
-        let (x, by) = (bx + 27.0, y + 35.0);
-        self.pulsante_tondo(x, by, 27.0, hs, ps, col(ACCENTO, 0.24 + 0.12 * hs), |se| {
-            se.icona(if t.running { "pause+" } else { "play+" }, x + if t.running { 0.0 } else { 1.5 }, by, 24.0, bianco(1.0));
+        let (x, by) = (bx + 27.0, y + 24.0);
+        self.pulsante_tondo(x, by, 24.0, hs, ps, col(ACCENTO, 0.24 + 0.12 * hs), |se| {
+            se.icona(if t.running { "pause+" } else { "play+" }, x + if t.running { 0.0 } else { 1.5 }, by, 22.0, bianco(1.0));
         });
         self.zona(ok, r(x - 28.0, by - 28.0, 56.0, 56.0), HitId::TimerStartPause);
         let (hr, pr) = (m.hover[HitId::TimerReset as usize], m.press[HitId::TimerReset as usize]);
         let x2 = bx + 91.0;
-        self.pulsante_tondo(x2, by, 27.0, hr, 0.0, bianco(0.11 + 0.08 * hr), |se| {
-            se.attorno(x2, by, 1.0, -pr * 2.6, || se.icona("arrow-counter-clockwise!", x2, by, 22.0, bianco(0.95)));
+        self.pulsante_tondo(x2, by, 24.0, hr, 0.0, bianco(0.11 + 0.08 * hr), |se| {
+            se.attorno(x2, by, 1.0, -pr * 2.6, || se.icona("arrow-counter-clockwise!", x2, by, 20.0, bianco(0.95)));
         });
         self.zona(ok, r(x2 - 28.0, by - 28.0, 56.0, 56.0), HitId::TimerReset);
         let durate = [
@@ -1534,22 +1550,24 @@ impl Renderer {
             (HitId::TimerAddMin, "+1 min", 0),
         ];
         for (i, (id, nome, s)) in durate.into_iter().enumerate() {
-            let q = r(bx + 62.0 * (i % 2) as f32, y + 82.0 + 43.0 * (i / 2) as f32, 56.0, 36.0);
+            let q = r(bx + 62.0 * (i % 2) as f32, y + 56.0 + 35.0 * (i / 2) as f32, 56.0, 30.0);
             let h = m.hover[id as usize];
             let scelto = s > 0 && t.total_secs == s;
             let (px, py) = ((q.left + q.right) * 0.5, (q.top + q.bottom) * 0.5);
             self.attorno(px, py, 1.0 + 0.03 * h - 0.07 * m.press[id as usize], 0.0, || {
-                self.tessera(q, 12.0, h);
-                self.pieno(q, 12.0, col(ACCENTO, if scelto { 0.26 } else { 0.0 }));
+                self.tessera(q, 11.0, h);
+                self.pieno(q, 11.0, col(ACCENTO, if scelto { 0.26 } else { 0.0 }));
                 self.testo(nome, q, 12.0, S, Centro, bianco(if scelto { 1.0 } else { 0.85 }));
             });
             self.zona(ok, q, id);
         }
 
+        self.scrivi_timer(ok, D2D_RECT_F { left: bx, top: y + 130.0, right: dx, bottom: y + 166.0 }, m);
+
         // Selettore: si gira con la rotella; in alto i numeri più grandi
-        let q = r(sx + 324.0, y, dx - sx - 324.0, 166.0);
+        let q = r(sx + 324.0, y, dx - sx - 324.0, 121.0);
         self.tessera(q, RAGGIO, 0.0);
-        let (cx, cy) = ((q.left + q.right) * 0.5, y + 83.0);
+        let (cx, cy) = ((q.left + q.right) * 0.5, y + 60.5);
         let libero = if t.running { 0.45 } else { 1.0 };
         // Tacche come su una ghiera, che scorrono con i numeri
         for k in -14..=14 {
@@ -1557,7 +1575,7 @@ impl Renderer {
             if dist.abs() > 1.95 {
                 continue;
             }
-            let ty = cy - (dist * 0.52).sin() * 82.0;
+            let ty = cy - (dist * 0.52).sin() * 60.0;
             let lunga = if k % 4 == 0 { 13.0 } else { 7.0 };
             self.pieno(r(q.left + 14.0, ty - 0.6, lunga, 1.2), 0.6, bianco(0.38 * libero * (1.0 - dist.abs() / 2.0)));
         }
@@ -1572,23 +1590,67 @@ impl Renderer {
             }
             // Il tamburo: verso i bordi i numeri si stringono e svaniscono
             let a = dist * 0.52;
-            let (ny, k) = (cy - a.sin() * 74.0, a.cos());
-            self.alfa = base * libero * (1.0 - dist.abs() * 0.40).clamp(0.0, 1.0);
+            let (ny, k) = (cy - a.sin() * 56.0, a.cos());
+            self.alfa = base * libero * (1.0 - dist.abs() * 0.48).clamp(0.0, 1.0);
             self.attorno(cx - 14.0, ny, (0.55 + 0.45 * k) * (1.0 - 0.10 * dist.abs().min(1.0)), 0.0, || {
-                self.testo(&minuti(i as usize).to_string(), r(cx - 64.0, ny - 18.0, 74.0, 36.0), 25.0, if dist.abs() < 0.5 { S } else { 500 }, Dx, bianco(T1));
+                self.testo(&minuti(i as usize).to_string(), r(cx - 64.0, ny - 18.0, 74.0, 36.0), 23.0, if dist.abs() < 0.5 { S } else { 500 }, Dx, bianco(T1));
             });
         }
         self.alfa = base * libero;
         self.testo("min", r(cx + 17.0, cy - 12.0, 50.0, 26.0), 14.0, S, Sx, bianco(T2));
         self.alfa = base;
-        for (id, s, ay) in [(HitId::MinutiPiu, "caret-up!", y + 18.0), (HitId::MinutiMeno, "caret-down!", y + 148.0)] {
+        for (id, s, ay) in [(HitId::MinutiPiu, "caret-up!", y + 18.0), (HitId::MinutiMeno, "caret-down!", y + 103.0)] {
             let h = m.hover[id as usize];
             let x = q.right - 18.0;
             self.cerchio(x, ay, 10.0, bianco((0.06 + 0.10 * h) * libero));
             self.icona(s, x, ay, 10.0, bianco((T2 + 0.3 * h) * libero));
             // Tutta la metà fa da pulsante
-            self.zona(ok && !t.running, r(q.left, if id == HitId::MinutiPiu { y } else { cy + 18.0 }, q.right - q.left, 65.0), id);
+            self.zona(ok && !t.running, r(q.left, if id == HitId::MinutiPiu { y } else { cy + 15.0 }, q.right - q.left, 45.0), id);
         }
+    }
+
+    /// Il campo dove si scrive "20 pizza" o "18:30 riunione".
+    fn scrivi_timer(&mut self, ok: bool, q: D2D_RECT_F, m: &MotionState) {
+        let h = m.hover[HitId::TimerScrivi as usize];
+        let cy = (q.top + q.bottom) * 0.5;
+        self.tessera(q, 13.0, h);
+        self.zona(ok, q, HitId::TimerScrivi);
+        self.icona("keyboard", q.left + 20.0, cy, 17.0, bianco(T2 + 0.2 * h));
+        let (x0, mut x1) = (q.left + 37.0, q.right - 13.0);
+        let riga = |a: f32, b: f32| D2D_RECT_F { left: a, top: q.top, right: b, bottom: q.bottom };
+        let Some(s) = &m.scrive else {
+            self.testo(tr("Scrivi: 20 pizza, oppure 18:30 riunione"), riga(x0, x1), 12.5, M, Sx, bianco(T2 + 0.15 * h));
+            return;
+        };
+        self.pieno(q, 13.0, col(ACCENTO, 0.16));
+        // A destra si vede già cosa ha capito
+        let adesso = crate::monitors::secondi_del_giorno();
+        let capito = crate::monitors::timer::leggi(&s.testo, adesso);
+        let detto = match &capito {
+            Some(c) => {
+                let fine = (adesso + c.secs) % 86_400;
+                format!("{} · {}", crate::monitors::timer::orologio(c.secs), tf("suona alle {}", &[&crate::monitors::ora((fine / 3600) as u16, (fine / 60 % 60) as u16)]))
+            }
+            None if s.no => tr("Prima i minuti o l'ora").to_string(),
+            None => String::new(),
+        };
+        if !detto.is_empty() {
+            let w = self.car.larghezza(&detto, 12.0, S);
+            self.testo(&detto, riga(x1 - w - 4.0, x1), 12.0, S, Dx, if capito.is_some() { bianco(T2) } else { col(ARANCIO, 1.0) });
+            x1 -= w + 16.0;
+        }
+        // Se non ci sta, si vede la fine: è lì che si scrive
+        let mut da = 0;
+        while self.car.larghezza(&s.testo[da..], 13.5, S) > x1 - x0 - 4.0 {
+            let Some(c) = s.testo[da..].chars().next() else { break };
+            da += c.len_utf8();
+        }
+        let visto = &s.testo[da..];
+        self.testo(visto, riga(x0, x1 + 8.0), 13.5, S, Sx, bianco(T1));
+        // Uno spazio in fondo non si misura: si conta a parte
+        let coda = visto.len() - visto.trim_end().len();
+        let w = if visto.is_empty() { 0.0 } else { self.car.larghezza(visto.trim_end(), 13.5, S) + 3.8 * coda as f32 };
+        self.pieno(r(x0 + w + 1.0, cy - 8.0, 1.6, 16.0), 0.8, col(ACCENTO, 1.0));
     }
 
     /// Una scheda per agente: un anello per la sessione, uno per la settimana. Oltre tre, schede basse su due file.

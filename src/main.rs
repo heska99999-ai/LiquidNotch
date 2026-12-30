@@ -40,6 +40,7 @@ mod theme;
 mod voci;
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -61,11 +62,11 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
-    GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW,
+    GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW, SetForegroundWindow, WM_CHAR, WM_KEYDOWN, WM_KILLFOCUS,
     SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_TRANSPARENT, LoadCursorW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
     CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -96,6 +97,8 @@ const WM_APPLICA: u32 = WM_APP + 4;
 /// Mostra le impostazioni, anche da un secondo avvio del programma. Con 1 la pagina degli aggiornamenti
 const WM_FINESTRA: u32 = WM_APP + 5;
 const WM_ESCI: u32 = WM_APP + 6;
+/// Si scrive nel timer: 0 = prende la tastiera, 1 = la restituisce a chi l'aveva
+const WM_SCRIVI: u32 = WM_APP + 7;
 const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
 
 const TIMER_TICK: usize = 2;
@@ -250,6 +253,12 @@ unsafe fn applica(hwnd: HWND) {
     }
     if cambia(|c| if c.testo { c.scorciatoia_testo as i64 } else { 0 }) {
         scorciatoia::registra(hwnd, scorciatoia::TESTO, if cfg.testo { cfg.scorciatoia_testo } else { 0 });
+    }
+    if cambia(|c| c.scorciatoia_microfono as i64) {
+        scorciatoia::registra(hwnd, scorciatoia::MICROFONO, cfg.scorciatoia_microfono);
+    }
+    if cambia(|c| if c.t3 { c.scorciatoia_aspetta as i64 } else { 0 }) {
+        scorciatoia::registra(hwnd, scorciatoia::ASPETTA, if cfg.t3 { cfg.scorciatoia_aspetta } else { 0 });
     }
     if cambia(|c| c.lingua as i64) {
         monitors::tray_remove(hwnd);
@@ -431,6 +440,8 @@ struct UiState {
     anteprima: Option<Instant>,
     /// Da quante occhiate il mouse sta su un altro schermo
     altrove: u8,
+    /// Dove ha portato l'ultima volta la scorciatoia degli agenti
+    ultimo_agente: Option<Arc<str>>,
     last_mouse_dip: (f32, f32),
     last_present: Instant,
     cursor_inside: bool,
@@ -565,6 +576,19 @@ fn guarda_sistema(ui: &UiState, aperto: bool) -> bool {
     aperto && ui.tab == ActiveTab::Monitor && !ui.notif_panel_open && !ui.user_hidden && !ui.fullscreen_hidden
 }
 
+enum Tasto {
+    Esc,
+    Invio,
+    Cancella { parola: bool },
+    Lettera(char),
+}
+
+/// Quello dopo l'ultimo in cui si è andati, in tondo.
+fn prossimo(v: &[Arc<str>], ultimo: Option<&str>) -> Option<Arc<str>> {
+    let i = v.iter().position(|t| Some(&**t) == ultimo).map_or(0, |i| i + 1);
+    v.get(i).or(v.first()).cloned()
+}
+
 impl UiState {
     /// Cambia un'impostazione e la scrive su disco.
     fn cambia_config(&mut self, f: impl FnOnce(&mut AppConfig)) {
@@ -594,6 +618,85 @@ impl UiState {
         if let Some(l) = t3::collegamento(thread) {
             let _ = self.cmd_tx.send(BackendCommand::Apri(l));
         }
+    }
+
+    /// Dalla scorciatoia: chi aspetta, se no chi ha finito e non si è ancora guardato. Premendo ancora si passa al prossimo.
+    fn vai_da_chi_aspetta(&mut self) {
+        let v: Vec<Arc<str>> = self.data.lock().map(|g| {
+            let v: Vec<_> = t3::in_attesa(&g).map(|l| l.thread.clone()).collect();
+            if v.is_empty() { t3::da_vedere(&g).map(|f| f.lavoro.thread.clone()).collect() } else { v }
+        }).unwrap_or_default();
+        let Some(t) = prossimo(&v, self.ultimo_agente.as_deref()) else { return self.dico(tr("Nessun agente ti aspetta")) };
+        self.motion.dismiss_hud();
+        self.vai_da(&t);
+        self.ultimo_agente = Some(t);
+    }
+
+    fn spegni_microfono(&mut self) {
+        let (c_e, muto, avvisa) = self.data.lock().map(|g| (g.mic.available, g.mic.muted, g.config.avvisi && g.config.avvisa.tasti)).unwrap_or_default();
+        if !c_e {
+            return self.dico(tr("Nessun microfono"));
+        }
+        let _ = self.cmd_tx.send(BackendCommand::ToggleMicMute);
+        // Di solito lo dice già l'avviso del microfono; se è spento, qui serve lo stesso
+        if !avvisa {
+            self.dico(if muto { tr("Microfono acceso") } else { tr("Microfono spento") });
+        }
+    }
+
+    fn dico(&mut self, cosa: &str) {
+        if let Ok(mut g) = self.data.lock() {
+            g.action_toast = cosa.to_string();
+            g.toast_seq = g.toast_seq.wrapping_add(1);
+        }
+        self.ensure_anim_timer();
+    }
+
+    /// Si smette di scrivere nel timer e la tastiera torna a chi l'aveva.
+    fn smetti_di_scrivere(&mut self) {
+        if self.motion.scrive.take().is_none() {
+            return;
+        }
+        if !self.cursor_inside && self.expanded_hover {
+            self.leave_grace_since = Some(Instant::now() + std::time::Duration::from_millis(900));
+        }
+        unsafe {
+            let _ = PostMessageW(self.hwnd, WM_SCRIVI, WPARAM(1), LPARAM(0));
+        }
+        self.ensure_anim_timer();
+    }
+
+    /// Un tasto mentre si scrive nel timer. Falso = non si stava scrivendo.
+    fn tasto(&mut self, t: Tasto) -> bool {
+        let Some(s) = &mut self.motion.scrive else { return false };
+        match t {
+            Tasto::Esc => self.smetti_di_scrivere(),
+            Tasto::Invio => match monitors::timer::leggi(&s.testo, monitors::secondi_del_giorno()) {
+                Some(c) => {
+                    let _ = self.cmd_tx.send(BackendCommand::TimerAvvia(c.secs, c.etichetta));
+                    self.smetti_di_scrivere();
+                }
+                None if s.testo.trim().is_empty() => self.smetti_di_scrivere(),
+                None => s.no = true,
+            },
+            Tasto::Cancella { parola } => {
+                s.no = false;
+                if parola {
+                    let resta = s.testo.trim_end().rfind(' ').map_or(0, |i| i + 1);
+                    s.testo.truncate(resta);
+                } else {
+                    s.testo.pop();
+                }
+            }
+            Tasto::Lettera(c) => {
+                s.no = false;
+                if s.testo.chars().count() < 60 {
+                    s.testo.push(c);
+                }
+            }
+        }
+        self.ensure_anim_timer();
+        true
     }
 
     /// Porta alla finestra di chi sta suonando.
@@ -728,7 +831,7 @@ impl UiState {
     }
 
     fn is_expanded(&self, pinned: bool) -> bool {
-        !self.in_gioco && !testo::in_corso() && (pinned || self.motion.trascina || self.expanded_hover || self.anteprima.is_some() || self.drag_mode != DragMode::None)
+        !self.in_gioco && !testo::in_corso() && (pinned || self.motion.trascina || self.motion.scrive.is_some() || self.expanded_hover || self.anteprima.is_some() || self.drag_mode != DragMode::None)
     }
 
     /// I file che corrispondono al punto premuto sul ripiano.
@@ -808,6 +911,9 @@ impl UiState {
     fn tick_and_present(&mut self) {
         let now = Instant::now();
         self.scorda_bolla();
+        if self.motion.scrive.is_some() && (self.tab != ActiveTab::Timer || self.notif_panel_open || self.user_hidden || self.in_gioco) {
+            self.smetti_di_scrivere();
+        }
         if self.dalla_bolla.is_some() {
             // Sceso sulle righe: da qui in poi vale come sempre. Appena premuto non sono ancora sotto alla pillola
             if self.motion.piano > 0.0 && self.motion.avviso_cliccabile() {
@@ -1151,6 +1257,14 @@ fn firma(d: &state::AppData, aperto: bool) -> String {
     )
 }
 
+fn con_ui(f: impl FnOnce(&mut UiState)) {
+    UI.with(|c| {
+        if let Some(ui) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+            f(ui);
+        }
+    });
+}
+
 unsafe extern "system" fn wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -1415,6 +1529,9 @@ unsafe fn wnd_proc_inner(
 
                         if let Some(id) = hit {
                             ui.motion.trigger_press(id, mx, my);
+                            if id != HitId::TimerScrivi {
+                                ui.smetti_di_scrivere();
+                            }
                             match id {
                                 HitId::TabCasa => {
                                     ui.notif_panel_open = false;
@@ -1703,6 +1820,10 @@ unsafe fn wnd_proc_inner(
                                 HitId::TimerPreset25 => {
                                     let _ = ui.cmd_tx.send(BackendCommand::TimerSetPreset(1500));
                                 }
+                                HitId::TimerScrivi => {
+                                    ui.motion.scrive.get_or_insert_with(Default::default);
+                                    let _ = PostMessageW(hwnd, WM_SCRIVI, WPARAM(0), LPARAM(0));
+                                }
                                 HitId::TimerAddMin => {
                                     let _ = ui.cmd_tx.send(BackendCommand::TimerAddMinute);
                                 }
@@ -1962,6 +2083,23 @@ unsafe fn wnd_proc_inner(
             let _ = DestroyWindow(hwnd);
             LRESULT(0)
         }
+        // Per provare dal vivo senza mouse: come un clic sul campo del timer
+        #[cfg(feature = "banco")]
+        m if m == WM_APP + 98 => {
+            // F24: solo un tasto vero dà il diritto di prendere la tastiera
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey(hwnd, 99, Default::default(), 0x87);
+            LRESULT(0)
+        }
+        #[cfg(feature = "banco")]
+        WM_HOTKEY if wparam.0 == 99 => {
+            con_ui(|ui| {
+                (ui.tab, ui.notif_panel_open, ui.expanded_hover) = (ActiveTab::Timer, false, true);
+                ui.motion.scrive.get_or_insert_with(Default::default);
+                ui.ensure_anim_timer();
+            });
+            let _ = PostMessageW(hwnd, WM_SCRIVI, WPARAM(0), LPARAM(0));
+            LRESULT(0)
+        }
         WM_HOTKEY if wparam.0 == scorciatoia::TESTO => {
             UI.with(|c| {
                 if let Some(ui) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
@@ -1970,8 +2108,65 @@ unsafe fn wnd_proc_inner(
             });
             LRESULT(0)
         }
+        WM_HOTKEY if matches!(wparam.0, scorciatoia::MICROFONO | scorciatoia::ASPETTA) => {
+            UI.with(|c| {
+                if let Some(ui) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                    if wparam.0 == scorciatoia::MICROFONO { ui.spegni_microfono() } else { ui.vai_da_chi_aspetta() }
+                }
+            });
+            LRESULT(0)
+        }
         WM_HOTKEY => {
             apri_o_chiudi(hwnd, wparam.0 == scorciatoia::NOTIFICHE);
+            LRESULT(0)
+        }
+        // La finestra non prende mai la tastiera da sola: solo qui, e poi la restituisce
+        WM_SCRIVI => {
+            thread_local!(static PRIMA: std::cell::Cell<isize> = const { std::cell::Cell::new(0) });
+            let davanti = GetForegroundWindow();
+            if wparam.0 == 0 {
+                if davanti != hwnd {
+                    PRIMA.set(davanti.0 as isize);
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                let _ = SetFocus(hwnd);
+                if GetForegroundWindow() != hwnd {
+                    con_ui(|ui| ui.smetti_di_scrivere());
+                }
+            } else if davanti == hwnd && PRIMA.get() != 0 {
+                let _ = SetForegroundWindow(HWND(PRIMA.get() as *mut _));
+            }
+            LRESULT(0)
+        }
+        // Si è cliccato altrove: quello che si stava scrivendo si lascia perdere
+        WM_KILLFOCUS => {
+            con_ui(|ui| {
+                if ui.motion.scrive.take().is_some() {
+                    if !ui.cursor_inside && ui.expanded_hover {
+                        ui.leave_grace_since = Some(Instant::now());
+                    }
+                    ui.ensure_anim_timer();
+                }
+            });
+            LRESULT(0)
+        }
+        WM_KEYDOWN => {
+            let giu = |k: i32| GetKeyState(k) < 0;
+            let t = match wparam.0 as u16 {
+                k if k == VK_ESCAPE.0 => Some(Tasto::Esc),
+                k if k == VK_RETURN.0 => Some(Tasto::Invio),
+                k if k == VK_BACK.0 => Some(Tasto::Cancella { parola: giu(VK_CONTROL.0 as i32) }),
+                _ => None,
+            };
+            if let Some(t) = t {
+                con_ui(|ui| { ui.tasto(t); });
+            }
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            if let Some(c) = char::from_u32(wparam.0 as u32).filter(|c| !c.is_control()) {
+                con_ui(|ui| { ui.tasto(Tasto::Lettera(c)); });
+            }
             LRESULT(0)
         }
         WM_ALIMENTAZIONE => {
@@ -2039,7 +2234,8 @@ unsafe fn wnd_proc_inner(
                                 // Segue il mouse, ma non se è solo di passaggio né mentre lo si usa
                                 let (segue, fissato) = ui.data.lock().map(|g| (g.config.schermo == schermi::MOUSE, g.config.pinned)).unwrap_or_default();
                                 let fuori = segue && ui.motion.expand_t.pos < 0.02 && !ui.is_expanded(fissato) && schermi::mouse_altrove();
-                                ui.altrove = if fuori { ui.altrove + 1 } else { 0 };
+                                // Contro il bordo in alto, al suo posto: lo si sta cercando, e arriva subito
+                                ui.altrove = if !fuori { 0 } else if schermi::lo_cerca() { 3 } else { ui.altrove + 1 };
                                 if ui.altrove >= 3 {
                                     (ui.altrove, segui) = (0, true);
                                 }
@@ -2352,6 +2548,7 @@ fn main() {
                 mixer_open: false,
                 anteprima: None,
                 altrove: 0,
+                ultimo_agente: None,
                 last_mouse_dip: (0.0, 0.0),
                 last_present: Instant::now(),
                 cursor_inside: false,
@@ -2413,4 +2610,17 @@ fn main() {
     }
     // Qui il posto è già libero per la versione nuova
     aggiorna::veglia();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_scorciatoia_passa_da_un_agente_all_altro() {
+        let v: Vec<Arc<str>> = ["a", "b", "c"].map(Arc::from).into();
+        let p = |u: Option<&str>| prossimo(&v, u).map(|t| t.to_string());
+        assert_eq!([None, Some("a"), Some("c"), Some("sparito")].map(p), ["a", "b", "a", "a"].map(|s| Some(s.to_string())));
+        assert_eq!(prossimo(&[], Some("a")), None);
+    }
 }

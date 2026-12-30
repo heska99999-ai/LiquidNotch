@@ -29,6 +29,8 @@ Point at a bubble and the pill tells you which chat it is and for how long. Clic
 
 ![Answering Claude from the notch: Allow or Deny a command, or pick an answer](docs/answer.png)
 
+Or set a shortcut and skip the mouse: it takes you to the agent that needs you, and again to the next one.
+
 **Answer without switching window.** When Claude Code wants to run a command, change a file or ask you something, you read it right there and press **Allow**, **Deny** or one of the answers. It works in the terminal and inside [T3 Code](https://github.com/pingdotgg/t3code), and you can turn it on for Codex too. You can only say yes to what you can read in full: anything too long to show sends you to the chat.
 
 | | T3 Code | In the terminal |
@@ -60,6 +62,8 @@ You choose which terminal agents to connect: see [below](#agents-in-the-terminal
 - **Copy text from anything.** Draw a box on the screen and the text inside is on your clipboard: pictures, videos, apps that won't let you select. Windows reads it, on your PC.
 - **Media.** Works with anything Windows can see: Spotify, browsers, players. Optional lyrics in time with the music.
 - **System.** CPU, GPU, RAM, VRAM, network and the programs using the most, which you can close from there.
+- **Timer.** Type `20 pizza` or `18:30 call` and press Enter. When time's up, the notch tells you what it was for.
+- **Downloads.** A bubble while files come down, with size and speed when you point at it. Click it to find the file.
 - **Notifications.** Windows notifications drop down from the notch, grouped by app. Click one to open it. Missed some? The bell in the panel keeps count, and so does a bubble next to the pill.
 - **Clicks that go to the right place.** The song opens its player or its browser tab, a program opens its window, "mic in use" opens the app that's using it.
 - **Shelf.** Drag files onto the notch, take them back when you need them.
@@ -67,7 +71,7 @@ You choose which terminal agents to connect: see [below](#agents-in-the-terminal
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
 - **Games.** It gets out of the way in full screen and only drops down for alerts that matter. When you quit you get playtime and peak temperatures.
 - **AI limits.** How much of your session and weekly limits is left, for Claude Code and Codex, plus everything you use in T3 Code. The pill shows every agent you're using right now, side by side, or just the one you star.
-- **Your size, your screen.** The pill and the panel each have their own size. With more than one monitor, pick one or let the notch follow the mouse.
+- **Your size, your screen.** The pill and the panel each have their own size. With more than one monitor, pick one or let the notch follow the mouse: push the pointer against the top of another screen and it comes over.
 - **As much or as little as you like.** Start from *Essential* or *Complete*, then switch single things on and off. The settings have a search box.
 
 Real glass, too: it bends and blurs what is actually behind it, live.
@@ -106,7 +110,7 @@ It's a single file: no installer, no runtime, no admin rights. To remove it, tur
 
 Just passing over it doesn't open it, so you can reach a bubble or an alert without the panel getting in the way.
 
-Keyboard shortcuts, off until you pick one in *Settings → General*: open the panel (`Ctrl+Alt+N` or `Win+Alt+N`), notifications (`Ctrl+Alt+M` or `Win+Alt+J`), copy text from the screen (`Ctrl+Alt+T` or `Win+Alt+C`).
+Keyboard shortcuts, off until you pick one in *Settings → General*: open the panel (`Ctrl+Alt+N` or `Win+Alt+N`), notifications (`Ctrl+Alt+M` or `Win+Alt+J`), copy text from the screen (`Ctrl+Alt+T` or `Win+Alt+C`), mute the microphone (`Ctrl+Alt+V` or `Win+Alt+V`), go to the agent that needs you (`Ctrl+Alt+A` or `Win+Alt+A`).
 
 ![Settings](docs/settings.png)
 
@@ -137,6 +141,7 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 
 - No account, no telemetry.
 - It goes online for three things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city; lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on and send the title and artist of the song; and new versions, a look at this page on GitHub once a day, which you can turn off in *About*.
+- The downloads bubble only looks at names and sizes in your Downloads folder.
 - Clipboard history stays in memory and is gone when you quit.
 - AI usage is read from the files T3 Code, Claude Code and Codex already keep on your PC. LiquidNotch never touches your accounts or tokens.
 - A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, where its session log is, and what it's asking, so you can read it in the notch. The note is deleted once you answer. Of the log, only the size is read.

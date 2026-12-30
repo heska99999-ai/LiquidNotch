@@ -110,6 +110,10 @@ pub struct AppConfig {
     pub scorciatoia_testo: u8,
     /// 0 = nessuna, poi l'indice in `scorciatoia::PER_LE_NOTIFICHE`
     pub scorciatoia_notifiche: u8,
+    /// 0 = nessuna, poi l'indice in `scorciatoia::PER_IL_MICROFONO`
+    pub scorciatoia_microfono: u8,
+    /// 0 = nessuna, poi l'indice in `scorciatoia::PER_CHI_ASPETTA`
+    pub scorciatoia_aspetta: u8,
     /// Cosa si vedeva prima di passare a Essenziale o Completo, per poterci tornare
     pub mie: Option<Insieme>,
 }
@@ -156,11 +160,13 @@ pub struct Bolla {
     /// Gli agenti che hanno finito, finché non se ne apre la chat
     pub finiti: bool,
     pub ripiano: bool,
+    /// I download, finché crescono
+    pub scarichi: bool,
 }
 
 impl Default for Bolla {
     fn default() -> Self {
-        Self { timer: true, notifiche: true, t3: true, finiti: true, ripiano: true }
+        Self { timer: true, notifiche: true, t3: true, finiti: true, ripiano: true, scarichi: true }
     }
 }
 
@@ -295,6 +301,11 @@ impl AppConfig {
         if self.scorciatoia_notifiche as usize >= crate::scorciatoia::PER_LE_NOTIFICHE.len() {
             self.scorciatoia_notifiche = 0;
         }
+        for s in [&mut self.scorciatoia_microfono, &mut self.scorciatoia_aspetta] {
+            if *s as usize >= crate::scorciatoia::PER_CHI_ASPETTA.len() {
+                *s = 0;
+            }
+        }
     }
 }
 
@@ -344,6 +355,8 @@ impl Default for AppConfig {
             testo: true,
             scorciatoia_testo: 0,
             scorciatoia_notifiche: 0,
+            scorciatoia_microfono: 0,
+            scorciatoia_aspetta: 0,
             mie: None,
         }
     }
@@ -571,6 +584,8 @@ pub struct TimerState {
     pub remaining_secs: u32,
     pub total_secs: u32, // Default 1500 (25m)
     pub finished_seq: u64,
+    /// A cosa serve, se lo si è scritto: "pizza"
+    pub etichetta: String,
 }
 
 impl Default for TimerState {
@@ -580,6 +595,7 @@ impl Default for TimerState {
             remaining_secs: 1500,
             total_secs: 1500,
             finished_seq: 0,
+            etichetta: String::new(),
         }
     }
 }
@@ -618,6 +634,8 @@ pub struct AppData {
     /// Chi usa adesso microfono e webcam
     pub in_uso: [Option<String>; 2],
     pub ripiano: Vec<crate::ripiano::Voce>,
+    /// I download che stanno crescendo
+    pub scarichi: Vec<crate::eventi::Scarico>,
     pub t3: Vec<crate::t3::Lavoro>,
     /// Quelle finite che in T3 Code non sono ancora state aperte
     pub finite: Vec<crate::t3::Finita>,
@@ -674,6 +692,7 @@ impl Default for AppData {
             eventi_seq: 0,
             in_uso: [None, None],
             ripiano: Vec::new(),
+            scarichi: Vec::new(),
             finite: Vec::new(),
             richieste: Vec::new(),
             chieste_t3: Vec::new(),
@@ -723,6 +742,8 @@ pub enum BackendCommand {
     Avvio(bool),
     TimerSetPreset(u32), // seconds (300, 900, 1500)
     TimerAddMinute,
+    /// Parte subito: secondi e a cosa serve
+    TimerAvvia(u32, String),
     QuickSnippingTool,
     QuickTaskManager,
     SetPinned(bool),

@@ -11,7 +11,7 @@ pub mod media;
 #[path = "notifications.rs"]
 pub(crate) mod notifications;
 #[path = "timer.rs"]
-mod timer;
+pub mod timer;
 #[path = "tray.rs"]
 mod tray;
 
@@ -393,6 +393,22 @@ pub fn giorno(i: usize) -> &'static str {
     n.get(i).copied().unwrap_or("")
 }
 
+/// Ora e minuti come li vuole chi guarda.
+pub fn ora(h: u16, m: u16) -> String {
+    if ORE12.load(std::sync::atomic::Ordering::Relaxed) { format!("{}:{:02}", (h + 11) % 12 + 1, m) } else { format!("{h:02}:{m:02}") }
+}
+
+/// Secondi dalla mezzanotte.
+pub fn secondi_del_giorno() -> u32 {
+    // Nelle foto l'ora è sempre quella
+    #[cfg(feature = "banco")]
+    if std::env::var_os("NOVITA").is_some() {
+        return (21 * 60 + 47) * 60;
+    }
+    let st = unsafe { GetLocalTime() };
+    st.wHour as u32 * 3600 + st.wMinute as u32 * 60 + st.wSecond as u32
+}
+
 pub fn read_clock() -> (String, String) {
     let st = unsafe { GetLocalTime() };
     let it = crate::lingua::italiano();
@@ -403,12 +419,7 @@ pub fn read_clock() -> (String, String) {
     };
     let day = giorno(st.wDayOfWeek as usize);
     let mon = months.get((st.wMonth as usize).wrapping_sub(1)).copied().unwrap_or("");
-    let hhmm = if ORE12.load(std::sync::atomic::Ordering::Relaxed) {
-        format!("{}:{:02}", (st.wHour + 11) % 12 + 1, st.wMinute)
-    } else {
-        format!("{:02}:{:02}", st.wHour, st.wMinute)
-    };
-    (hhmm, format!("{} {} {}", day, st.wDay, mon))
+    (ora(st.wHour, st.wMinute), format!("{} {} {}", day, st.wDay, mon))
 }
 
 fn push_history(buf: &mut Vec<f32>, val: f32) {
@@ -886,6 +897,9 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                     }
                     BackendCommand::TimerAddMinute => {
                         let _ = timer_tx.send(TimerCommand::AddMinute);
+                    }
+                    BackendCommand::TimerAvvia(secs, etichetta) => {
+                        let _ = timer_tx.send(TimerCommand::Avvia(secs, etichetta));
                     }
                     BackendCommand::QuickSnippingTool => {
                         let _ = shell_open("ms-screenclip:");

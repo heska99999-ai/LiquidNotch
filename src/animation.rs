@@ -223,6 +223,7 @@ pub enum HitId {
     // Durata del timer
     MinutiPiu,
     MinutiMeno,
+    TimerScrivi,
     /// Sempre l'ultimo: serve a contarli
     Ultimo,
 }
@@ -416,6 +417,7 @@ impl Rullo {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Satellite {
     Timer,
+    Scarichi,
     Notifiche,
     File,
     /// Una conversazione di un agente
@@ -594,6 +596,8 @@ pub struct MotionState {
     pub evento: Option<Evento>,
     /// Chi aspetta, finché le righe sono aperte: ognuna con i secondi da quando c'è e il suo posto
     pub attese: Vec<Attesa>,
+    /// Quello che si sta scrivendo nel timer
+    pub scrive: Option<Scrive>,
     coda: VecDeque<Evento>,
     /// Il primo della coda era stato interrotto: torna quando ha finito chi gli è passato davanti
     ripreso: bool,
@@ -698,6 +702,7 @@ impl MotionState {
             evento: None,
             coda: VecDeque::new(),
             attese: Vec::new(),
+            scrive: None,
             ripreso: false,
             ultimo_evento: 0,
             raffica: 1,
@@ -1124,7 +1129,8 @@ impl MotionState {
             }
             if data.timer.finished_seq != self.last_timer_done_seq {
                 self.last_timer_done_seq = data.timer.finished_seq;
-                self.trigger_hud(TransientHudKind::TimerDone, 3.5);
+                // Con un nome c'è da leggere: resta di più
+                self.trigger_hud(TransientHudKind::TimerDone, if data.timer.etichetta.is_empty() { 3.5 } else { 7.0 });
             }
             self.accogli_eventi(expanded, data);
             if let Some((n, resta)) = self.di_t3.take() {
@@ -1164,7 +1170,7 @@ impl MotionState {
         self.orologio.imposta(&data.clock_hhmm);
         self.ruota.set_target(posto_durata(data.timer.total_secs) as f32);
         let r = data.timer.remaining_secs;
-        self.conto.imposta(&format!("{:02}:{:02}", r / 60, r % 60));
+        self.conto.imposta(&crate::monitors::timer::orologio(r));
         self.play.set_target(if data.media.playing { 1.0 } else { 0.0 });
         self.mic_on.set_target(if data.mic.available && !data.mic.muted { 1.0 } else { 0.0 });
         let sw = [
@@ -1577,7 +1583,7 @@ impl MotionState {
 
     /// Un agente gira o pulsa nella sua bolla. Se ha finito sta fermo.
     fn bolla_viva(&self) -> bool {
-        self.bolle.iter().any(|b| b.t.target > 0.5 && b.agente.as_ref().is_some_and(|a| matches!(a.1, Come::Lavora | Come::Aspetta)))
+        self.bolle.iter().any(|b| b.t.target > 0.5 && (b.cosa == Satellite::Scarichi || b.agente.as_ref().is_some_and(|a| matches!(a.1, Come::Lavora | Come::Aspetta))))
     }
 
     /// Respira solo all'inizio: poi resta accesa e ferma, così un'attesa di ore non costa fotogrammi.
@@ -1687,6 +1693,9 @@ fn satelliti(d: &AppData, posti: usize) -> Vec<Satellite> {
     if b.timer && d.timer.running {
         v.push(Satellite::Timer);
     }
+    if b.scarichi && !d.scarichi.is_empty() {
+        v.push(Satellite::Scarichi);
+    }
     if b.notifiche && crate::t3::da_leggere(d).next().is_some() {
         v.push(Satellite::Notifiche);
     }
@@ -1706,6 +1715,14 @@ fn satelliti(d: &AppData, posti: usize) -> Vec<Satellite> {
         }
     }
     v
+}
+
+/// Il campo del timer mentre ci si scrive.
+#[derive(Clone, Default, Debug)]
+pub struct Scrive {
+    pub testo: String,
+    /// Invio su qualcosa che non si capisce: lo si dice finché non si cambia
+    pub no: bool,
 }
 
 /// Una riga sotto la pillola: chi aspetta.
@@ -1852,7 +1869,11 @@ mod tests {
         assert_eq!(satelliti(&d, 2), [t3("c"), Satellite::Altri(2)]);
         assert_eq!(satelliti(&d, 1), [t3("c")]);
         assert!(satelliti(&d, 0).is_empty());
+        d.scarichi = vec![crate::eventi::Scarico { nome: "a.zip".into(), percorso: String::new(), byte: 9, al_secondo: 1.0 }];
+        assert_eq!(satelliti(&d, 2), [t3("c"), Satellite::Altri(3)]);
         d.config.bolla.t3 = false;
+        assert_eq!(satelliti(&d, 4), [Satellite::Scarichi, Satellite::Notifiche]);
+        d.config.bolla.scarichi = false;
         assert_eq!(satelliti(&d, 4), [Satellite::Notifiche], "senza bolle degli agenti vale il suo avviso");
         d.config.bolla.notifiche = false;
         assert!(satelliti(&d, 4).is_empty());
