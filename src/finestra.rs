@@ -443,7 +443,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             ]),
             g("", vec![
                 Riga::new("folder-open", tr("Cartella dei dati"), tr("Impostazioni e file del ripiano"), Bottone(tr("Apri")), Fai::Cartella),
-                Riga::new("certificate", tr("Crediti e licenze"), tr("Meteo di Open-Meteo.com (CC BY 4.0), carattere Inter, icone Phosphor, loghi Lobe Icons"), Bottone(tr("Apri")), Fai::Licenze),
+                Riga::new("certificate", tr("Crediti e licenze"), tr("Dati meteo di Open-Meteo.com (CC BY 4.0), e tutti gli altri"), Bottone(tr("Apri")), Fai::Licenze),
                 Riga::new("arrow-counter-clockwise!", tr("Ripristina tutto"), tr("Rimette le impostazioni di partenza"), Bottone(if f.sicuro { tr("Sicuro?") } else { tr("Ripristina") }), Fai::Ripristina),
             ]),
         ],

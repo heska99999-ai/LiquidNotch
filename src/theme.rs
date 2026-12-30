@@ -2,7 +2,8 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 // Fixed logical DIP canvas (sized generously for outer drop shadow + buoyant elastic overshoot)
-pub const CANVAS_W: f32 = 616.0;
+/// Larga abbastanza perché accanto a una pillola piena ci stiano due bolle per parte
+pub const CANVAS_W: f32 = 688.0;
 pub const CANVAS_H: f32 = 300.0;
 
 // Morphing state target dimensions in DIPs

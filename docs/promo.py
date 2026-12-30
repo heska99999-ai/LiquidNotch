@@ -10,7 +10,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 import demo
 
-FPS, W, CW, CH, CROP = 60, 1232, 1232, 600, 16
+FPS, W, CW, CH, CROP = 60, 1376, 1376, 600, 16
 LEAD = 2.5  # played and thrown away, so that it starts with something already happening
 # name: length, height, then (from, to, title, text)
 VIDEOS = {
@@ -170,10 +170,10 @@ def desk():
             if 0 < k < 1:
                 k = k * k * (3 - 2 * k)
                 x0, y0 = (WX + 150, WY + 46) if n == "agy" else (WX + WW - 200, WY + WH - 52)
-                x, y = x0 + (616 - x0) * k, y0 + (bottom - 8 - y0) * k
+                x, y = x0 + (CW // 2 - x0) * k, y0 + (bottom - 8 - y0) * k
                 for j in range(5):
                     b = max(k - 0.035 * j, 0)
-                    demo.over(frame, light, int(x0 + (616 - x0) * b) - 40, int(y0 + (bottom - 8 - y0) * b) - 40, 1 - 0.19 * j)
+                    demo.over(frame, light, int(x0 + (CW // 2 - x0) * b) - 40, int(y0 + (bottom - 8 - y0) * b) - 40, 1 - 0.19 * j)
     return draw
 
 

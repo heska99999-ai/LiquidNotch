@@ -11,20 +11,22 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXE = os.path.join(ROOT, "target", "veloce", "liquid-notch.exe")
-FPS, W, H, CW, CH = 60, 1600, 900, 1232, 600
+FPS, W, H, CW, CH = 60, 1600, 900, 1376, 600
 X0 = (W - CW) // 2
 CAPTIONS = [
-    (0.3, 2.3, "LiquidNotch", "A liquid glass notch for Windows 11"),
-    (2.7, 4.9, "Home", "What you picked for the pill, in large"),
-    (5.4, 8.3, "Controls", "Volume, mixer, mic, night light and more"),
-    (8.8, 10.8, "System", "Temperatures, load and the busiest programs"),
-    (11.3, 12.9, "Clipboard", "The last things you copied, text and images"),
-    (13.4, 15.7, "AI agents", "How much of your limits is left"),
-    (17.0, 21.0, "Now playing", "With lyrics in time, if you want them"),
-    (22.4, 25.7, "Media", "Spotify, browsers and other players"),
-    (27.4, 30.5, "Notifications", "They drop down from the notch"),
-    (31.2, 36.0, "Live alerts", "Agents, headphones, downloads, games"),
-    (36.7, 39.0, "Volume", "Just scroll on it"),
+    (0.3, 2.9, "LiquidNotch", "A liquid glass notch for Windows 11"),
+    (3.4, 6.7, "A bubble for each agent", "Claude, Codex, Gemini: point at one to see what it's doing"),
+    (7.3, 10.9, "A green dot when it's done", "It stays until you open that chat"),
+    (11.6, 15.5, "It needs your OK?", "Read it and answer right there"),
+    (16.2, 19.7, "It has a question?", "Pick an answer and keep going"),
+    (20.3, 22.9, "One click", "and you're in that chat"),
+    (24.3, 26.6, "Home", "What you picked for the pill, in large"),
+    (27.2, 29.2, "Your AI limits", "How much is left, session and week"),
+    (29.9, 32.6, "Controls", "Volume, mixer, mic, copy text from the screen"),
+    (33.3, 35.4, "System", "Temperatures, load and the busiest programs"),
+    (36.4, 40.1, "Now playing", "With lyrics in time, if you want them"),
+    (40.7, 43.2, "Notifications", "They drop down from the notch"),
+    (43.9, 46.4, "LiquidNotch", "Free and open source"),
 ]
 
 
@@ -101,7 +103,7 @@ def wallpaper(t):
 
 
 def main():
-    SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 41.0
+    SECONDS = float(sys.argv[1]) if len(sys.argv) > 1 else 47.0
     OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "docs")
     os.makedirs(OUT, exist_ok=True)
     mp4 = os.path.join(OUT, "demo.mp4")
@@ -146,7 +148,7 @@ def main():
     enc.wait()
     # libwebp writes every frame whole: libwebp_anim leaves blocks of old frames behind on a background that moves
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", mp4, "-vf", "fps=20,scale=860:-2:flags=lanczos", "-c:v", "libwebp", "-lossless", "0",
-                    "-q:v", "40", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
+                    "-q:v", "34", "-compression_level", "4", "-loop", "0", "-an", os.path.join(OUT, "demo.webp")], check=True)
 
 
 if __name__ == "__main__":

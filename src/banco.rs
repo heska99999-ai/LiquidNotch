@@ -459,7 +459,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     let testo = |id, t: &str| v(id, Cosa::Testo(t.into()), t);
     d.appunti = [testo(1, "See you at 9 in front of the cinema?"), v(2, Cosa::Immagine { dib: Arc::new(Vec::new()), mini: Arc::new(Miniatura { w: 160, h: 90, px }), w: 2560, h: 1440 }, "2560 × 1440"), testo(3, "https://example.com/a/long/page"), testo(4, "184 726")].into_iter().collect();
 
-    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Rotella(f32), Cuffie, Finito, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto, Chiede(&'static str, &'static str, &'static str), Tolto(&'static str) }
+    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto, Chiede(&'static str, &'static str, &'static str), Tolto(&'static str), Lavora(&'static str, &'static str, &'static str), Finisce(&'static str), Domanda(&'static str, Option<&'static str>), Risponde(&'static str), Vista(&'static str) }
     use Fa::*;
     // I primi due secondi e mezzo non si vedono: servono a partire con la canzone già in corso
     let promo = [
@@ -482,15 +482,19 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
         (13.0, Va(380.0, 330.0)), (13.45, Su(HitId::Attesa2)), (14.25, Clic), (14.3, Basta), (14.75, Va(420.0, 380.0)), (14.95, Via), (16.55, Tolto("cli:agy-1:1")),
         (20.0, Risposto), (20.36, Chiede("Claude Code", "Claude Code · website", "cli:claude-1:1")),
     ];
+    // Prima gli agenti, poi il resto
     let demo = [
-        (1.5, Va(330.0, 34.0)), (2.3, Apri), (3.1, Su(HitId::Casa1)),
-        (4.7, Su(HitId::TabControl)), (5.2, Clic), (5.9, Su(HitId::CcVolSlider)), (6.5, Tira(true)), (6.6, Va(-70.0, 0.0)), (7.2, Va(60.0, 0.0)), (7.9, Tira(false)),
-        (8.1, Su(HitId::TabMonitor)), (8.6, Clic), (10.6, Su(HitId::TabAppunti)), (11.1, Clic), (12.7, Su(HitId::TabAgenti)), (13.2, Clic),
-        (15.6, Va(330.0, 320.0)), (15.9, Chiudi), (16.1, Via),
-        (16.8, Musica), (18.7, Basta), (20.4, Va(300.0, 40.0)), (21.1, Apri), (21.7, Su(HitId::TabMedia)), (22.2, Clic), (22.9, Su(HitId::MediaPlayPause)),
-        (25.6, Va(330.0, 320.0)), (25.9, Chiudi), (26.1, Via), (26.6, Zitta),
-        (27.2, Notifica), (30.6, Basta), (31.0, Finito), (33.8, Basta), (34.1, Cuffie), (36.0, Va(320.0, 32.0)), (36.6, Basta),
-        (36.7, Rotella(0.50)), (36.9, Rotella(0.54)), (37.1, Rotella(0.58)), (37.3, Rotella(0.62)), (37.9, Va(330.0, 320.0)), (38.3, Via), (39.3, Basta),
+        (0.6, Lavora("Claude", "Refactor the settings page", "a")), (1.2, Lavora("Codex", "Fix the checkout page", "b")), (1.8, Lavora("Gemini", "Landing page", "c")),
+        (3.3, Va(500.0, 150.0)), (3.8, Su(HitId::Bolla)), (4.7, Su(HitId::Bolla1)), (5.6, Su(HitId::Bolla2)), (6.5, Va(430.0, 190.0)), (6.7, Via),
+        (7.2, Finisce("c")), (9.0, Basta),
+        (11.4, Domanda("a", None)), (12.3, Va(330.0, 200.0)), (12.9, Su(HitId::RispSi)), (14.2, Clic), (14.3, Risponde("a")), (14.7, Va(330.0, 250.0)), (14.9, Via),
+        (16.0, Domanda("a", Some("Which layout should the page use?"))), (16.9, Va(320.0, 210.0)), (17.6, Su(HitId::Scelta1)), (18.9, Clic), (19.0, Risponde("a")), (19.4, Va(330.0, 260.0)),
+        (20.6, Su(HitId::Bolla)), (22.2, Clic), (22.25, Vista("c")), (22.7, Va(420.0, 200.0)), (22.9, Via),
+        (23.6, Va(330.0, 34.0)), (24.2, Apri), (25.0, Su(HitId::Casa1)),
+        (26.6, Su(HitId::TabAgenti)), (27.1, Clic),
+        (29.3, Su(HitId::TabControl)), (29.8, Clic), (30.4, Su(HitId::CcVolSlider)), (31.0, Tira(true)), (31.1, Va(-70.0, 0.0)), (31.7, Va(60.0, 0.0)), (32.4, Tira(false)),
+        (32.7, Su(HitId::TabMonitor)), (33.2, Clic), (35.2, Va(330.0, 320.0)), (35.5, Chiudi), (35.7, Via),
+        (36.2, Musica), (38.0, Basta), (40.6, Notifica), (43.2, Basta), (43.7, Zitta), (43.8, Finisce("a")), (45.4, Basta), (45.5, Vista("a")), (45.6, Risposto),
     ];
     let copione: &[(f32, Fa)] = match std::env::var("FILM").as_deref() {
         Ok("promo") => &promo,
@@ -521,7 +525,8 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
             };
             match copione[ic].1 {
                 Va(x, y) if tira => { cx.set_target(cx.target + x); cy.set_target(cy.target + y); }
-                Va(x, y) => { cx.set_target(x); cy.set_target(y); ca.set_target(1.0); }
+                // Le posizioni dei copioni sono scritte per una tela larga 616
+                Va(x, y) => { cx.set_target(x + (CANVAS_W - 616.0) * 0.5); cy.set_target(y); ca.set_target(1.0); }
                 Su(id) => if let Some(z) = r.hit_zones.iter().find(|z| z.id == id) {
                     cx.set_target((z.rect.left + z.rect.right) * 0.5);
                     cy.set_target((z.rect.top + z.rect.bottom) * 0.5);
@@ -546,6 +551,30 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                     evento(Tipo::T3Aspetta, titolo, "Waiting for your reply");
                     d.eventi[0].apri = thread.into();
                 }
+                Lavora(chi, titolo, thread) => d.t3.insert(0, crate::t3::Lavoro { thread: thread.into(), titolo: titolo.into(), chi: chi.into(), inizio: ora - 60 * (4 + 3 * d.t3.len() as i64), aspetta: false }),
+                Finisce(thread) => if let Some(i) = d.t3.iter().position(|l| *l.thread == *thread) {
+                    let lavoro = d.t3.remove(i);
+                    evento(Tipo::T3Finito, &lavoro.titolo, "Finished · 12 min");
+                    d.eventi[0].apri = thread.into();
+                    d.finite.push(crate::t3::Finita { lavoro, fine: ora, errore: false });
+                },
+                Vista(thread) => d.finite.retain(|f| *f.lavoro.thread != *thread),
+                Domanda(thread, domanda) => if let Some(l) = d.t3.iter_mut().find(|l| *l.thread == *thread) {
+                    use crate::richiesta::{Che, Richiesta};
+                    l.aspetta = true;
+                    let mut r = match domanda {
+                        Some(q) => Richiesta { scelte: ["Sidebar", "Tabs on top", "One long page"].map(String::from).to_vec(), ..Richiesta::nuova(Che::Domanda, q) },
+                        None => Richiesta::nuova(Che::Comando, "npm run build"),
+                    };
+                    r.ascolta = Some("cli:x:1".into());
+                    evento(Tipo::T3Aspetta, &l.titolo, "Waiting for your reply");
+                    d.eventi[0].apri = thread.into();
+                    d.richieste = vec![(thread.into(), Arc::new(r))];
+                },
+                Risponde(thread) => {
+                    d.richieste.clear();
+                    d.t3.iter_mut().filter(|l| *l.thread == *thread).for_each(|l| l.aspetta = false);
+                }
                 Tolto(thread) => d.t3.retain(|l| &*l.thread != thread),
                 Fatto => evento(Tipo::T3Finito, "Fix the checkout page", "Finished · 4 min"),
                 Risposto => d.t3.clear(),
@@ -569,13 +598,8 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 Basta => {
                     m.dismiss_hud();
                     d.notifications.unread_count = 0;
+                    d.notifications.items.iter_mut().for_each(|n| n.read = true);
                 }
-                Rotella(v) => {
-                    d.audio.volume = v;
-                    d.audio.hud_seq += 1;
-                }
-                Cuffie => evento(Tipo::Audio, "PRO X 2", "Audio output"),
-                Finito => evento(Tipo::T3Finito, "Refactor the settings page", "Finished · 12 min"),
             }
             ic += 1;
         }
@@ -608,7 +632,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 d.audio.volume = ((cx.pos - q.left) / (q.right - q.left)).clamp(0.0, 1.0);
             }
         }
-        let hover = sotto(&r, cx.pos, cy.pos).filter(|id| aperto || HitId::ATTESA.contains(id));
+        let hover = sotto(&r, cx.pos, cy.pos).filter(|id| aperto || HitId::ATTESA.contains(id) || HitId::BOLLE.contains(id) || HitId::SCELTA.contains(id) || matches!(id, HitId::RispSi | HitId::RispNo));
         m.set_cursor(cx.pos, cy.pos, ca.target > 0.5 && aperto && cy.pos < CANVAS_H);
         let vol = tira.then_some(d.audio.volume);
         m.sync_targets(aperto, tab, false, false, tira, false, false, &d, None, vol, None, None);

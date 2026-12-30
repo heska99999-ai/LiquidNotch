@@ -436,7 +436,7 @@ const TESTI: &[(&str, &str)] = &[
     ("Cartella dei dati", "Data folder"),
     ("Impostazioni e file del ripiano", "Settings and shelf files"),
     ("Crediti e licenze", "Credits and licenses"),
-    ("Meteo di Open-Meteo.com (CC BY 4.0), carattere Inter, icone Phosphor, loghi Lobe Icons", "Weather by Open-Meteo.com (CC BY 4.0), Inter font, Phosphor icons, Lobe Icons logos"),
+    ("Dati meteo di Open-Meteo.com (CC BY 4.0), e tutti gli altri", "Weather data by Open-Meteo.com (CC BY 4.0), and all the rest"),
     ("Ripristina tutto", "Reset everything"),
     ("Rimette le impostazioni di partenza", "Puts the original settings back"),
     ("Ripristina", "Reset"),
