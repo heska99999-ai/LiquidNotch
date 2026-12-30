@@ -36,6 +36,7 @@ VO vs(uint id : SV_VertexID) {
     return o;
 }
 
+// Minimo morbido polinomiale di Inigo Quilez, https://iquilezles.org/articles/smin
 float smin(float a, float b, float k) {
     if (k < 0.01) return min(a, b);
     float h = max(k - abs(a - b), 0) / k;
@@ -82,6 +83,7 @@ float campo(float2 p) {
     return d;
 }
 
+// Interleaved gradient noise di Jorge Jimenez: toglie le bande dalle sfumature
 float rumore(float2 p) { return frac(52.9829189 * frac(dot(p, float2(0.06711056, 0.00583715)))); }
 
 float3 dietro(float2 p, float nitido) {

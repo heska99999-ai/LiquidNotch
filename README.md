@@ -1,8 +1,14 @@
+<p align="center"><img src="docs/icon.png" alt="" width="88"></p>
+
 <h1 align="center">LiquidNotch</h1>
 
-<p align="center">A liquid glass notch for Windows 11. It sits at the top of your screen, shows what you choose at a glance,<br>keeps an eye on your AI agents, and opens into a full panel when you rest the mouse on it.</p>
+<p align="center"><b>Your AI agents, your music and your PC, in one piece of liquid glass.</b><br>A notch for Windows 11 that stays out of your way until you need it.</p>
 
-<p align="center"><img src="docs/demo.webp" alt="LiquidNotch demo: the panel, music, notifications and alerts" width="860"><br><sub>Rendered by the app itself, with made-up data. <a href="docs/demo.mp4?raw=true">Download the 60 fps video</a></sub></p>
+<p align="center"><a href="../../releases/latest/download/LiquidNotch.zip"><b>Download for Windows 11</b></a> &nbsp;·&nbsp; <a href="#what-it-does">What it does</a> &nbsp;·&nbsp; <a href="#using-it">Using it</a> &nbsp;·&nbsp; <a href="#privacy">Privacy</a> &nbsp;·&nbsp; <a href="#credits">Credits</a></p>
+
+<p align="center"><a href="docs/demo.mp4?raw=true"><img src="docs/demo.webp" alt="LiquidNotch demo: a bubble for each AI agent, answering Claude from the notch, then the panel, music and notifications" width="860"></a><br><sub>Drawn by the app itself, with made-up data. <a href="docs/demo.mp4?raw=true">Download it in 60 fps</a></sub></p>
+
+<p align="center">Free and open source &nbsp;·&nbsp; One file, no installer &nbsp;·&nbsp; No account, no telemetry</p>
 
 ## Your AI agents, always in sight
 
@@ -154,6 +160,22 @@ The program is `target\release\liquid-notch.exe`. It draws with Direct2D and Dir
 
 A heads-up if you read the code: names and comments are in Italian. Issues and pull requests in English are welcome.
 
+## Credits
+
+LiquidNotch is built on other people's work. Thank you to:
+
+- [Inter](https://github.com/rsms/inter) by Rasmus Andersson, the typeface (SIL OFL 1.1).
+- [Phosphor Icons](https://github.com/phosphor-icons/homepage), the icons (MIT).
+- [Lobe Icons](https://github.com/lobehub/lobe-icons), the agents' logos (MIT). Names and logos belong to their owners, who have nothing to do with this project.
+- [Open-Meteo](https://open-meteo.com), the weather data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), with city names from [GeoNames](https://www.geonames.org). The notch rounds the numbers and draws its own icons.
+- [LRCLIB](https://lrclib.net), the lyrics.
+- [Inigo Quilez](https://iquilezles.org/articles/smin), for the smooth minimum that makes the glass melt together, and Jorge Jimenez, for the noise that keeps its gradients clean.
+- The authors of the Rust libraries inside the program. The full list, with every licence, is in [Librerie-LICENZA.txt](risorse/Librerie-LICENZA.txt).
+
+[Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. No code comes from them.
+
+The same credits are in the app, under *Settings → About → Credits and licenses*, and in the `Licenses` folder of the download.
+
 ## License
 
-[MIT](LICENSE). It includes the [Inter](https://github.com/rsms/inter) typeface (SIL OFL 1.1) and [Phosphor Icons](https://github.com/phosphor-icons/homepage) (MIT). Agent logos come from [Lobe Icons](https://github.com/lobehub/lobe-icons) (MIT); names and logos belong to their owners.
+[MIT](LICENSE) for LiquidNotch's own code. What's listed above keeps its own licence.

@@ -443,7 +443,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             ]),
             g("", vec![
                 Riga::new("folder-open", tr("Cartella dei dati"), tr("Impostazioni e file del ripiano"), Bottone(tr("Apri")), Fai::Cartella),
-                Riga::new("certificate", tr("Licenze"), tr("Carattere Inter (OFL) e icone Phosphor (MIT)"), Bottone(tr("Apri")), Fai::Licenze),
+                Riga::new("certificate", tr("Crediti e licenze"), tr("Meteo di Open-Meteo.com (CC BY 4.0), carattere Inter, icone Phosphor, loghi Lobe Icons"), Bottone(tr("Apri")), Fai::Licenze),
                 Riga::new("arrow-counter-clockwise!", tr("Ripristina tutto"), tr("Rimette le impostazioni di partenza"), Bottone(if f.sicuro { tr("Sicuro?") } else { tr("Ripristina") }), Fai::Ripristina),
             ]),
         ],
@@ -1588,12 +1588,14 @@ fn cartella() -> Option<std::path::PathBuf> {
 
 fn scrivi_licenze() -> Option<std::path::PathBuf> {
     let p = cartella()?.join("licenses.txt");
-    let s = format!(
-        "Inter\r\n\r\n{}\r\n\r\n----------\r\n\r\nPhosphor Icons\r\n\r\n{}\r\n\r\n----------\r\n\r\n{}",
+    let s = [
+        include_str!("../risorse/Crediti-LICENZA.txt"),
         include_str!("../risorse/Inter-LICENZA.txt"),
         include_str!("../risorse/Phosphor-LICENZA.txt"),
-        include_str!("../risorse/Loghi-LICENZA.txt")
-    );
+        include_str!("../risorse/Loghi-LICENZA.txt"),
+        include_str!("../risorse/Librerie-LICENZA.txt"),
+    ]
+    .join("\n\n----------\n\n");
     std::fs::write(&p, s).ok()?;
     Some(p)
 }
