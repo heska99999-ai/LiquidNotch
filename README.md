@@ -1,8 +1,39 @@
 <h1 align="center">LiquidNotch</h1>
 
-<p align="center">A liquid glass notch for Windows 11. It sits at the top of your screen, shows what you choose at a glance,<br>and opens into a full panel when you hover over it.</p>
+<p align="center">A liquid glass notch for Windows 11. It sits at the top of your screen, shows what you choose at a glance,<br>keeps an eye on your AI agents, and opens into a full panel when you rest the mouse on it.</p>
 
 <p align="center"><img src="docs/demo.webp" alt="LiquidNotch demo: the panel, music, notifications and alerts" width="860"><br><sub>Rendered by the app itself, with made-up data. <a href="docs/demo.mp4?raw=true">Download the 60 fps video</a></sub></p>
+
+## Your AI agents, always in sight
+
+Running Claude, Codex or Gemini side by side? You don't have to keep checking on them.
+
+![Bubbles next to the pill: one agent working, one finished, one waiting for you](docs/bubbles.png)
+
+**A bubble for each agent**, right next to the pill, with its own logo:
+
+| The bubble | Means |
+|---|---|
+| A ring going round | It's working |
+| Amber, with a **?** | It stopped and needs you. The whole notch glows until you answer |
+| A green dot | It's done, and you haven't opened that chat yet. The dot leaves when you do |
+| A red dot | It stopped with an error |
+
+Point at a bubble and the pill tells you which chat it is and for how long. Click it and you're in that chat.
+
+![Answering Claude from the notch: Allow or Deny a command, or pick an answer](docs/answer.png)
+
+**Answer without switching window.** When Claude Code wants to run a command, change a file or ask you something, you read it right there and press **Allow**, **Deny** or one of the answers. It works in the terminal and inside [T3 Code](https://github.com/pingdotgg/t3code), and you can turn it on for Codex too. You can only say yes to what you can read in full: anything too long to show sends you to the chat.
+
+| | T3 Code | In the terminal |
+|---|---|---|
+| Waiting for you | Every agent | Claude Code, Codex (and its app), Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kilo Code CLI, Qwen Code |
+| Answer from the notch | Claude Code | Claude Code, Codex if you turn it on |
+| Working, finished, not opened yet | Every agent | |
+
+You choose which terminal agents to connect: see [below](#agents-in-the-terminal). No agents? Nothing here shows up, and the rest is all yours.
+
+## The rest of it
 
 ![The pill in different states](docs/pill.png)
 
@@ -18,17 +49,20 @@
 ## What it does
 
 - **Your pill, your picks.** Next to the clock you can keep up to four things, in any order: GPU and CPU temperature or load, RAM, VRAM, GPU watts, network, weather, date, AI agent usage.
-- **Home.** Hover, and the first page shows those same picks in large, with graphs, plus the song that's playing. Click a card for more.
-- **Controls.** Volume, mic level, audio output, per-app mixer, night light, do not disturb, stay awake, screen capture.
+- **Home.** Open it, and the first page shows those same picks in large, with graphs, plus the song that's playing. Click a card for more.
+- **Controls.** Volume, mic level, audio output, per-app mixer, night light, do not disturb, stay awake, screenshots.
+- **Copy text from anything.** Draw a box on the screen and the text inside is on your clipboard: pictures, videos, apps that won't let you select. Windows reads it, on your PC.
 - **Media.** Works with anything Windows can see: Spotify, browsers, players. Optional lyrics in time with the music.
 - **System.** CPU, GPU, RAM, VRAM, network and the programs using the most, which you can close from there.
-- **Notifications.** Windows notifications drop down from the notch, grouped by app. Click one to open it.
+- **Notifications.** Windows notifications drop down from the notch, grouped by app. Click one to open it. Missed some? The bell in the panel keeps count, and so does a bubble next to the pill.
+- **Clicks that go to the right place.** The song opens its player or its browser tab, a program opens its window, "mic in use" opens the app that's using it.
 - **Shelf.** Drag files onto the notch, take them back when you need them.
 - **Clipboard.** The last things you copied, text and images, kept in memory only.
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
 - **Games.** It gets out of the way in full screen and only drops down for alerts that matter. When you quit you get playtime and peak temperatures.
-- **AI agents.** If you use [T3 Code](https://github.com/pingdotgg/t3code), see which chats are working or waiting for you, and how much of your session and weekly limits is left. The pill shows every agent you're using right now, side by side, or just the one you star.
-- **It lights up when an agent needs you.** When an agent stops and waits for your OK, the edge of the notch glows and stays lit until you answer. Each waiting agent gets its own row under the pill, with its name and the chat: click one to land in that chat. Works with T3 Code, the Codex app and, in the terminal, with Claude Code, Codex, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kilo Code CLI and Qwen Code. You choose which ones to connect, see [below](#agents-in-the-terminal).
+- **AI limits.** How much of your session and weekly limits is left, for Claude Code and Codex, plus everything you use in T3 Code. The pill shows every agent you're using right now, side by side, or just the one you star.
+- **Your size, your screen.** The pill and the panel each have their own size. With more than one monitor, pick one or let the notch follow the mouse.
+- **As much or as little as you like.** Start from *Essential* or *Complete*, then switch single things on and off. The settings have a search box.
 
 Real glass, too: it bends and blurs what is actually behind it, live.
 
@@ -55,13 +89,18 @@ It's a single file: no installer, no runtime, no admin rights. To remove it, tur
 
 | Do this | To |
 |---|---|
-| Hover, or click if you prefer | Open the panel |
+| Rest the mouse on it, or click | Open the panel |
+| Point at a bubble | See what it is |
+| Click a bubble or an alert | Go straight there |
+| Click the bell, the time or the date | Notifications |
 | Scroll on it | Change the volume |
 | Drag a file onto it | Put it on the shelf |
 | Right-click it | Settings, hide, keep open, quit |
 | Open `LiquidNotch.exe` again | Open the settings |
 
-A keyboard shortcut (`Ctrl+Alt+N` or `Win+Alt+N`) can be turned on in the settings.
+Just passing over it doesn't open it, so you can reach a bubble or an alert without the panel getting in the way.
+
+Keyboard shortcuts, off until you pick one in *Settings → General*: open the panel (`Ctrl+Alt+N` or `Win+Alt+N`), notifications (`Ctrl+Alt+M` or `Win+Alt+J`), copy text from the screen (`Ctrl+Alt+T` or `Win+Alt+C`).
 
 ![Settings](docs/settings.png)
 
@@ -80,9 +119,11 @@ In *Settings → Alerts → Agents in the terminal* there is a switch for each a
 
 The rest of the file stays as it was, and a copy of the original is saved next to it. A file LiquidNotch can't read is left alone.
 
-- The hook only tells the notch that a question is open. It never answers for you.
+- The hook tells the notch that a question is open and what it says. The only answers it gives are the buttons you press. Turn off *Answer from the notch* and it just tells you.
+- With **Claude Code** the question is open in the notch and in its own window at the same time: answer wherever you like. Sessions that were already open when you connected it, or updated, need a restart.
+- **Codex** is different: while the notch waits, Codex doesn't show its own question. That's why it has its own switch, *Answer Codex too*, which starts off, and gives up after 25 seconds.
 - Most agents don't say when you've answered, so the notch works it out from the session log. After you approve a command that runs for a while, the light can take about five seconds to go out.
-- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and the light stays on until you've answered. If the notch has no way to tell, the click turns it off. For the Codex app it opens that chat. If several are waiting, clicking the bubble opens the rows again.
+- Clicking its row brings the terminal to the front, on the right tab if you use Windows Terminal, and the light stays on until you've answered. If the notch has no way to tell, the click turns it off. For the Codex app it opens that chat. If you can answer from the notch, clicking its bubble brings the question back.
 - Agents running inside WSL can't be connected.
 - Before you delete LiquidNotch, turn the switches off.
 
@@ -92,7 +133,9 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 - It goes online for three things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city; lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on and send the title and artist of the song; and new versions, a look at this page on GitHub once a day, which you can turn off in *About*.
 - Clipboard history stays in memory and is gone when you quit.
 - AI usage is read from the files T3 Code, Claude Code and Codex already keep on your PC. LiquidNotch never touches your accounts or tokens.
-- A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, and where its session log is. The note is deleted once you answer. Of the log, only the size is read.
+- A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, where its session log is, and what it's asking, so you can read it in the notch. The note is deleted once you answer. Of the log, only the size is read.
+- Which T3 Code chats are working, finished or waiting comes from the database it keeps on your PC, which LiquidNotch only reads.
+- Text copied from the screen is read by Windows on your PC. The picture is never saved or sent anywhere.
 
 ## Good to know
 

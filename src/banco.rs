@@ -775,7 +775,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 d.config.in_vista = crate::voci::di_partenza();
                 d.t3 = vec![lavoro("Landing page", 42, true)];
                 let mut r = match nome {
-                    "ch_lungo" => Richiesta::nuova(Che::Comando, &"cargo test --locked && cargo build --release && powershell -File pack.ps1 -Version 2.0.0 ".repeat(9)),
+                    "ch_lungo" => Richiesta::nuova(Che::Comando, &"cargo test --locked && cargo build --release && powershell -File pack.ps1 -Version 1.0.0 ".repeat(9)),
                     "ch_file" => Richiesta::nuova(Che::File, "C:\\Users\\Alex\\projects\\website\\src\\pages\\checkout.tsx\nremoves 4 lines, adds 11"),
                     "ch_domanda" => Richiesta { scelte: ["Keep the current layout", "Two columns", "Start over"].map(String::from).to_vec(), ..Richiesta::nuova(Che::Domanda, "Which layout should the pricing page use?") },
                     _ => Richiesta::nuova(Che::Comando, "git push origin main"),

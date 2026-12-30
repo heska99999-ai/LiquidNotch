@@ -197,7 +197,7 @@ const TESTI: &[(&str, &str)] = &[
     ("Avvisi attivi", "Alerts on"),
     ("Sveglio", "Stay awake"),
     ("Sempre", "Always"),
-    ("Cattura", "Capture"),
+    ("Cattura", "Snip"),
     ("Schermo", "Screen"),
     ("Programmi", "Programs"),
     ("Consumi", "Usage"),
