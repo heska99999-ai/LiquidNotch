@@ -434,7 +434,7 @@ fn pillole(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
 }
 
 /// Il video dimostrativo (`docs/demo.py`): da stdin arriva lo sfondo di ogni fotogramma, su stdout escono
-/// il puntatore (x, y, opacità, premuto), dove finisce il notch in basso e i suoi pixel. FILM=promo, update e reply sono quelli corti (`docs/promo.py`).
+/// il puntatore (x, y, opacità, premuto), dove finisce il notch in basso e i suoi pixel. FILM=promo, update e reply sono quelli corti (`docs/promo.py`), show la presentazione con la telecamera (`docs/show.py`).
 fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     use crate::animation::Spring;
     use crate::appunti::{Cosa, Miniatura, Ritaglio};
@@ -459,7 +459,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
     let testo = |id, t: &str| v(id, Cosa::Testo(t.into()), t);
     d.appunti = [testo(1, "See you at 9 in front of the cinema?"), v(2, Cosa::Immagine { dib: Arc::new(Vec::new()), mini: Arc::new(Miniatura { w: 160, h: 90, px }), w: 2560, h: 1440 }, "2560 × 1440"), testo(3, "https://example.com/a/long/page"), testo(4, "184 726")].into_iter().collect();
 
-    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto, Chiede(&'static str, &'static str, &'static str), Tolto(&'static str), Lavora(&'static str, &'static str, &'static str), Finisce(&'static str), Domanda(&'static str, Option<&'static str>), Risponde(&'static str), Vista(&'static str) }
+    enum Fa { Va(f32, f32), Su(HitId), Clic, Apri, Chiudi, Tira(bool), Via, Musica, Zitta, Notifica, Basta, ApriSu(ActiveTab), Aspetta(&'static str, &'static str), Fatto, Risposto, Chiede(&'static str, &'static str, &'static str), Tolto(&'static str), Lavora(&'static str, &'static str, &'static str), Finisce(&'static str), Domanda(&'static str, Option<&'static str>), Risponde(&'static str), Vista(&'static str), Elenco, Prendi(u64), Lascia(bool), SuAnello, Gira(f32) }
     use Fa::*;
     // I primi due secondi e mezzo non si vedono: servono a partire con la canzone già in corso
     let promo = [
@@ -496,22 +496,39 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
         (32.7, Su(HitId::TabMonitor)), (33.2, Clic), (35.2, Va(330.0, 320.0)), (35.5, Chiudi), (35.7, Via),
         (36.2, Musica), (38.0, Basta), (40.6, Notifica), (43.2, Basta), (43.7, Zitta), (43.8, Finisce("a")), (45.4, Basta), (45.5, Vista("a")), (45.6, Risposto),
     ];
-    let copione: &[(f32, Fa)] = match std::env::var("FILM").as_deref() {
-        Ok("promo") => &promo,
-        Ok("update") => &update,
-        Ok("reply") => &reply,
+    // La presentazione: una battuta ogni 0,6 secondi, le scene cambiano a tempo. I primi due secondi e mezzo non si vedono
+    let show = [
+        (-2.4, Lavora("Claude", "Refactor the settings page", "a")), (-2.3, Lavora("Codex", "Fix the checkout page", "b")), (-2.2, Lavora("Gemini", "Landing page", "c")),
+        (-0.25, Domanda("a", None)), (0.3, Va(400.0, 210.0)), (1.0, Su(HitId::RispSi)), (2.35, Clic), (2.45, Risponde("a")), (2.55, Va(560.0, 70.0)),
+        (3.7, Su(HitId::Bolla)), (4.6, Su(HitId::Bolla1)), (5.5, Va(590.0, 60.0)), (5.7, Via), (5.75, Finisce("c")), (7.05, Basta),
+        (7.3, Musica), (8.7, Basta), (9.3, Va(300.0, 26.0)), (10.0, ApriSu(ActiveTab::Media)), (10.6, Su(HitId::MediaPlayPause)),
+        (11.7, Elenco), (11.75, Su(HitId::NotifBellToggle)), (12.1, Risposto), (12.15, Vista("c")), (12.2, Clic), (12.9, Su(HitId::NotifCard1)), (13.5, Prendi(51)), (13.6, Va(150.0, 6.0)), (14.4, Lascia(true)),
+        (14.75, Va(430.0, 165.0)), (15.3, Prendi(52)), (15.35, Va(-210.0, 3.0)), (15.65, Lascia(true)),
+        (16.3, Su(HitId::TabTimer)), (16.75, Clic), (17.2, SuAnello), (17.75, Prendi(0)), (17.8, Gira(50.0)), (18.9, Gira(10.0)), (20.0, Lascia(false)), (20.1, Su(HitId::TimerStartPause)), (20.7, Clic),
+        (21.2, Su(HitId::TabControl)), (21.6, Clic), (22.0, Su(HitId::CcVolSlider)), (22.5, Tira(true)), (22.6, Va(170.0, 4.0)), (23.6, Va(-215.0, 0.0)), (24.6, Tira(false)),
+        (24.8, Su(HitId::TabAgenti)), (25.45, Clic), (26.0, Va(300.0, 200.0)), (26.7, Su(HitId::TabCasa)), (27.1, Clic), (27.7, Su(HitId::Casa1)),
+        (28.2, Lavora("Claude", "Refactor the settings page", "a")), (28.4, Va(420.0, 300.0)), (28.6, Chiudi), (28.7, Via),
+    ];
+    let film = std::env::var("FILM").unwrap_or_default();
+    let anticipo = if film == "show" { 2.5 } else { 0.0 };
+    let copione: &[(f32, Fa)] = match film.as_str() {
+        "promo" => &promo,
+        "update" => &update,
+        "reply" => &reply,
+        "show" => &show,
         _ => &demo,
     };
     let mut r = Renderer::new((96.0 * scala) as u32, taglia("PILLOLA"), taglia("PANNELLO")).expect("renderer");
     let mut m = MotionState::new();
     let (mut tab, mut aperto, mut tira) = (ActiveTab::Casa, false, false);
+    let (mut notif, mut presa, mut anello, mut corsa) = (false, None::<(u64, f32)>, None::<Spring>, 0.0f32);
     let (mut cx, mut cy, mut ca) = (Spring::molla(420.0, 0.55, 1.0), Spring::molla(320.0, 0.55, 1.0), Spring::molla(0.0, 0.3, 1.0));
     let mut premuto = 0.0f32;
     let (mut n, mut ic) = (0u64, 0);
     let mut sfondo = vec![0u8; (w * h * 4) as usize];
     let (mut dentro, mut fuori) = (std::io::stdin().lock(), std::io::stdout().lock());
     while dentro.read_exact(&mut sfondo).is_ok() {
-        let t = n as f32 / FPS;
+        let t = n as f32 / FPS - anticipo;
         let p = process_backdrop(&sfondo, (w * 4) as usize, w, h, 0, 0, w, h, 4, 16.0 * w as f32 / CANVAS_W, 1.35);
         d.backdrop.frame = Some(BackdropFrame {
             id: n + 1, origin_x: 0, origin_y: 0, phys_w: w, phys_h: h, width: p.width, height: p.height, bgra_premul: Arc::new(p.bgra_premul),
@@ -524,7 +541,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 d.eventi = vec![Evento { id: d.eventi_seq, tipo, titolo: a.into(), sotto: b.into(), apri: String::new(), quando: Instant::now(), mini: None }];
             };
             match copione[ic].1 {
-                Va(x, y) if tira => { cx.set_target(cx.target + x); cy.set_target(cy.target + y); }
+                Va(x, y) if tira || presa.is_some() => { cx.set_target(cx.target + x); cy.set_target(cy.target + y); }
                 // Le posizioni dei copioni sono scritte per una tela larga 616
                 Va(x, y) => { cx.set_target(x + (CANVAS_W - 616.0) * 0.5); cy.set_target(y); ca.set_target(1.0); }
                 Su(id) => if let Some(z) = r.hit_zones.iter().find(|z| z.id == id) {
@@ -536,8 +553,10 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                     m.trigger_press(id, cx.pos, cy.pos);
                     tab = match id {
                         HitId::TabCasa => ActiveTab::Casa, HitId::TabControl => ActiveTab::ControlCenter, HitId::TabMedia => ActiveTab::Media, HitId::TabMonitor => ActiveTab::Monitor,
-                        HitId::TabAppunti => ActiveTab::Appunti, HitId::TabAgenti => ActiveTab::Agenti, _ => tab,
+                        HitId::TabAppunti => ActiveTab::Appunti, HitId::TabAgenti => ActiveTab::Agenti, HitId::TabTimer => ActiveTab::Timer, _ => tab,
                     };
+                    notif = id == HitId::NotifBellToggle;
+                    d.timer.running |= id == HitId::TimerStartPause;
                 } else { eprintln!("{t:.1}: clic a vuoto") },
                 Apri => (aperto, tab) = (true, ActiveTab::Casa),
                 ApriSu(t) => (aperto, tab) = (true, t),
@@ -579,7 +598,46 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
                 Fatto => evento(Tipo::T3Finito, "Fix the checkout page", "Finished · 4 min"),
                 Risposto => d.t3.clear(),
                 Chiudi => aperto = false,
-                Tira(si) => tira = si,
+                Tira(si) => {
+                    tira = si;
+                    if !si {
+                        m.tiro[0].regola(0.42, 0.5);
+                        m.tiro[0].set_target(0.0);
+                    }
+                }
+                Elenco => {
+                    let di = |id, app: &str, chi: &str, titolo: &str, testo: &str, ora_s: &str| NotificationItem {
+                        id, app_id: app.into(), app_name: chi.into(), app_accent_rgb: [88, 101, 242], title: titolo.into(), body: testo.into(), time_hhmm: ora_s.into(),
+                        arrival_unix: 0, read: true, attiva: String::new(), protocollo: false,
+                    };
+                    d.notifications.available = true;
+                    d.notifications.items = vec![
+                        di(50, "com.squirrel.Discord.Discord", "Discord", "Alex", "Are we still on for tonight at 8?", "21:46"),
+                        di(51, "MSEdge", "Edge", "Flash sale!", "Only today, 70% off everything", "21:40"),
+                        di(52, "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "WhatsApp", "Group chat", "147 new messages", "21:32"),
+                    ];
+                }
+                // 0 = l'anello del timer, il resto è una notifica
+                Prendi(0) => anello = Some(Spring::molla(d.timer.total_secs as f32 / 60.0, 0.75, 1.0)),
+                Prendi(id) => presa = Some((id, cx.pos)),
+                Lascia(via) => {
+                    anello = None;
+                    if let Some((id, da)) = presa.take() {
+                        m.pile.lascia(id, via.then_some(cx.pos - da));
+                        if via {
+                            d.notifications.items.retain(|n| n.id != id);
+                        }
+                    }
+                }
+                SuAnello => if let Some((x, y)) = r.anello {
+                    let a = d.timer.total_secs as f32 / 3600.0 * std::f32::consts::TAU;
+                    cx.set_target(x + a.sin() * 73.0);
+                    cy.set_target(y - a.cos() * 73.0);
+                    ca.set_target(1.0);
+                },
+                Gira(minuti) => if let Some(s) = &mut anello {
+                    s.set_target(minuti);
+                },
                 Via => ca.set_target(0.0),
                 Musica => {
                     (d.media.has_session, d.media.playing) = (true, true);
@@ -626,21 +684,45 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
             s.step(1.0 / FPS);
         }
         premuto = (premuto - 4.0 / FPS).max(0.0);
+        if let Some((id, da)) = presa {
+            premuto = 1.0;
+            m.pile.tira(id, cx.pos - da);
+        }
+        m.sopra = presa.map(|p| p.0);
+        if let (Some(s), Some((x, y))) = (&mut anello, r.anello) {
+            premuto = 1.0;
+            s.step(1.0 / FPS);
+            let a = s.pos / 60.0 * std::f32::consts::TAU;
+            cx.snap(x + a.sin() * 73.0);
+            cy.snap(y - a.cos() * 73.0);
+            d.timer.total_secs = crate::animation::giro(None, a) * 60;
+            d.timer.remaining_secs = d.timer.total_secs;
+        }
+        if d.timer.running && film == "show" {
+            corsa += 1.0 / FPS;
+            if corsa >= 1.0 {
+                corsa -= 1.0;
+                d.timer.remaining_secs -= 1;
+            }
+        }
         if tira {
             premuto = 1.0;
             if let Some(q) = r.cc_vol_slider_rect {
                 d.audio.volume = ((cx.pos - q.left) / (q.right - q.left)).clamp(0.0, 1.0);
+                let oltre = (cx.pos - q.right - 24.0).max(0.0) - (q.left - 24.0 - cx.pos).max(0.0);
+                m.tiro[0].regola(0.16, 1.0);
+                m.tiro[0].set_target(oltre.signum() * crate::pile::tende(oltre.abs(), 9.0));
             }
         }
         let hover = sotto(&r, cx.pos, cy.pos).filter(|id| aperto || HitId::ATTESA.contains(id) || HitId::BOLLE.contains(id) || HitId::SCELTA.contains(id) || matches!(id, HitId::RispSi | HitId::RispNo));
         m.set_cursor(cx.pos, cy.pos, ca.target > 0.5 && aperto && cy.pos < CANVAS_H);
         let vol = tira.then_some(d.audio.volume);
-        m.sync_targets(aperto, tab, false, false, tira, false, false, &d, None, vol, None, None);
+        m.sync_targets(aperto, tab, notif, false, tira, false, false, &d, None, vol, None, None);
         m.backdrop_fade = 1.0;
         for _ in 0..2 {
             m.step_dt(0.5 / FPS, hover, false, &d);
         }
-        r.render_and_present(0, 0, tab, false, false, None, &m, &d);
+        r.render_and_present(0, 0, tab, notif, false, None, &m, &d);
         if n < 4 {
             std::thread::sleep(std::time::Duration::from_millis(100)); // le icone arrivano da un altro thread
         }
