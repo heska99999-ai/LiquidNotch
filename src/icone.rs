@@ -57,6 +57,7 @@ pub fn glifo(nome: &str) -> Option<(Option<char>, char, Modo)> {
         "lock" => (Some('\u{e2fa}'), '\u{e2fb}', Velo),
         "lock-open" => (Some('\u{e306}'), '\u{e307}', Velo),
         "memory" => (Some('\u{e9c4}'), '\u{e9c5}', Velo),
+        "magnifying-glass" => (Some('\u{e30c}'), '\u{e30d}', Velo),
         "microphone" => (Some('\u{e326}'), '\u{e327}', Velo),
         "microphone-slash" => (Some('\u{e328}'), '\u{e329}', Velo),
         "minus!" => (None, '\u{e32a}', Segno),

@@ -77,6 +77,8 @@ enum Fai {
     Citta,
     /// Su quale schermo stare: il numero è la voce di `quali_schermi`
     Schermo,
+    /// Accende o spegne una voce della pillola: solo fra i risultati della ricerca
+    Voce(Voce),
     /// Quale agente IA tenere nella pillola: 0 il più usato, poi quelli dell'elenco
     Agente(u8),
     Cartella,
@@ -109,12 +111,12 @@ impl Riga {
 }
 
 struct Gruppo {
-    titolo: &'static str,
+    titolo: Cow<'static, str>,
     righe: Vec<Riga>,
 }
 
-fn g(titolo: &'static str, righe: Vec<Riga>) -> Gruppo {
-    Gruppo { titolo, righe }
+fn g(titolo: impl Into<Cow<'static, str>>, righe: Vec<Riga>) -> Gruppo {
+    Gruppo { titolo: titolo.into(), righe }
 }
 
 const SEZIONI: usize = 8;
@@ -123,6 +125,8 @@ const PRESTAZIONI: usize = 6;
 pub const GENERALE: usize = 0;
 pub const INFORMAZIONI: usize = 7;
 pub const BENVENUTO: usize = SEZIONI;
+/// Al posto della sezione, mentre si cerca
+const TROVATE: u8 = 100;
 
 fn sezioni() -> [(&'static str, &'static str); SEZIONI] {
     [
@@ -150,7 +154,8 @@ struct Fatti {
     /// Gli agenti da terminale trovati su questo PC
     terminale: Vec<(u8, crate::attese::Stato)>,
     antigravity: bool,
-    occupata: bool,
+    /// Scorciatoie già prese da altri: pannello e testo
+    occupate: [bool; 2],
     sicuro: bool,
     batteria: bool,
     schermi: Vec<Schermo>,
@@ -203,19 +208,34 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
         let citta = f.citta.clone().map_or(Cow::Borrowed(tr("Nessuna città scelta")), Cow::Owned);
         Riga::new("cloud-sun", tr("Meteo"), citta, Bottone(if f.citta.is_some() { tr("Cambia") } else { tr("Scegli") }), Fai::Citta)
     };
+    let livello = || {
+        let ora = c.livello();
+        let mut nomi = vec![tr("Essenziale"), tr("Completo")];
+        if ora == 2 || c.mie.is_some() {
+            nomi.push(tr("Su misura"));
+        }
+        Riga::new("squares-four", tr("Quante cose mostrare"), [tr("Musica, meteo, notifiche e poco altro"), tr("Tutte le schede e tutti gli avvisi"), tr("Come le hai scelte tu, voce per voce")][ora],
+            Scelta(nomi, ora), Config(|c, i| c.cambia_livello(i)))
+    };
+    let combinazioni = |v: &[(&'static str, HOT_KEY_MODIFIERS, u32)]| v.iter().map(|s| if s.0.is_empty() { tr("Nessuna") } else { s.0 }).collect::<Vec<_>>();
     match sez {
         0 => vec![
             g("", vec![
                 lingua(),
                 avvio(),
+                livello(),
             ]),
             g("", vec![
                 Riga::new("cursor-click", tr("Come si apre"), tr("Passandoci sopra o solo quando fai clic"),
                     Scelta(vec![tr("Passaggio"), tr("Clic")], c.apri_con_clic as usize), Config(|c, i| c.apri_con_clic = i == 1)),
                 Riga::new("keyboard", tr("Scorciatoia"),
-                    if f.occupata { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Apre e chiude il pannello ovunque sei") },
-                    Scelta(scorciatoia::SCELTE.iter().map(|s| if s.0.is_empty() { tr("Nessuna") } else { s.0 }).collect(), c.scorciatoia as usize),
+                    if f.occupate[0] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Apre e chiude il pannello ovunque sei") },
+                    Scelta(combinazioni(&scorciatoia::SCELTE), c.scorciatoia as usize),
                     Config(|c, i| c.scorciatoia = i as u8)),
+                Riga::new("text-aa", tr("Scorciatoia per il testo"),
+                    if f.occupate[1] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Copia il testo da una zona dello schermo") },
+                    Scelta(combinazioni(&scorciatoia::PER_IL_TESTO), c.scorciatoia_testo as usize),
+                    Config(|c, i| c.scorciatoia_testo = i as u8)).se(c.testo),
             ]),
             g("", vec![
                 Riga::new("clock", tr("Orologio"), tr("Formato dell'ora"), Scelta(vec![tr("24 ore"), tr("12 ore")], c.ore12 as usize), Config(|c, i| c.ore12 = i == 1)),
@@ -295,6 +315,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 g(tr("Schede da mostrare"), v),
                 g("", vec![Riga::new("sliders-horizontal", tr("Seconda barra del Centro"), tr("Sotto al volume: microfono o luminosità"),
                     Scelta(vec![tr("Microfono"), tr("Luminosità")], c.luminosita as usize), Config(|c, i| c.luminosita = i == 1)),
+                    Riga::new("text-aa", tr("Copia testo dallo schermo"), tr("Accanto a Cattura. Lo legge Windows, sul tuo PC"), Interruttore(c.testo), Config(|c, _| c.testo = !c.testo)),
                     Riga::new("microphone-stage", tr("Testi delle canzoni"), tr("A tempo con la musica. Cerca titolo e artista su lrclib.net"), Interruttore(c.parole), Config(|c, _| c.parole = !c.parole))]),
             ]
         }
@@ -421,8 +442,54 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("arrow-counter-clockwise!", tr("Ripristina tutto"), tr("Rimette le impostazioni di partenza"), Bottone(if f.sicuro { tr("Sicuro?") } else { tr("Ripristina") }), Fai::Ripristina),
             ]),
         ],
-        _ => vec![g("", vec![lingua(), avvio(), meteo()])],
+        _ => vec![g("", vec![lingua(), avvio(), meteo(), livello()])],
     }
+}
+
+/// Per confrontare senza badare a maiuscole e accenti.
+fn piatto(s: &str) -> String {
+    s.to_lowercase().chars().map(|c| match c {
+        'à' | 'á' => 'a',
+        'è' | 'é' => 'e',
+        'ì' | 'í' => 'i',
+        'ò' | 'ó' => 'o',
+        'ù' | 'ú' => 'u',
+        c => c,
+    }).collect()
+}
+
+/// Le righe di tutte le pagine che contengono ogni parola cercata. Sono quelle vere: si usano da lì.
+fn cerca(cosa: &str, f: &Fatti) -> Vec<Gruppo> {
+    let cosa = piatto(cosa);
+    let parole: Vec<&str> = cosa.split_whitespace().collect();
+    let mut trovati = Vec::new();
+    for (sez, (nome, _)) in sezioni().into_iter().enumerate() {
+        let mut gruppi = pagina(sez, f);
+        if sez == PRIMO_PIANO {
+            // Lì sono riquadri da scegliere, non righe
+            let piena = f.cfg.in_vista.len() >= voci::MASSIME;
+            gruppi.push(g("", f.possibili.iter().map(|v| {
+                let si = f.cfg.in_vista.contains(v);
+                Riga::new(v.icona(), v.nome(), if piena && !si { tr("Quattro al massimo: togline una per cambiarla") } else { tr("Nella pillola, accanto all'ora") }, Ctrl::Interruttore(si), Fai::Voce(*v)).se(si || !piena)
+            }).collect()));
+        }
+        for mut gr in gruppi {
+            let attorno = piatto(&format!("{nome} {}", gr.titolo));
+            gr.righe.retain(|r| {
+                let testo = format!("{attorno} {} {}", piatto(&r.titolo), piatto(&r.spiega));
+                !matches!(r.fai, Fai::Niente) && parole.iter().all(|p| testo.contains(p))
+            });
+            if !gr.righe.is_empty() {
+                let titolo = if gr.titolo.is_empty() { Cow::Borrowed(nome) } else { Cow::Owned(format!("{nome} · {}", gr.titolo)) };
+                // Due gruppi della stessa pagina senza titolo diventano uno
+                match trovati.last_mut() {
+                    Some(Gruppo { titolo: t, righe }) if *t == titolo => righe.append(&mut gr.righe),
+                    _ => trovati.push(g(titolo, gr.righe)),
+                }
+            }
+        }
+    }
+    trovati
 }
 
 /// La dimensione va dall'80 al 150%, di 5 in 5.
@@ -470,6 +537,9 @@ fn soglia(ora: i32, su: bool) -> i32 {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Zona {
+    Cerca,
+    /// La x che svuota la ricerca
+    Pulisci,
     Sezione(u8),
     Riga(u8, u8),
     Voce(u8),
@@ -502,6 +572,7 @@ struct Fin {
     loghi: RefCell<HashMap<*const u8, ID2D1Bitmap>>,
     dpi: f32,
     sez: usize,
+    cerca: String,
     /// Da 0 a 1 mentre la pagina entra
     entra: f32,
     zone: Vec<(D2D_RECT_F, Zona)>,
@@ -549,6 +620,7 @@ impl Fin {
             loghi: Default::default(),
             dpi: 96.0,
             sez,
+            cerca: String::new(),
             entra: 1.0,
             zone: Vec::new(),
             piste: Vec::new(),
@@ -592,7 +664,7 @@ impl Fin {
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
-        n.occupata = scorciatoia::OCCUPATA.load(Ordering::Relaxed);
+        n.occupate = [0, 1].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
         n.sicuro = self.sicuro.is_some();
         let nuovo = n != self.fatti;
@@ -735,7 +807,7 @@ impl Fin {
 
     /// Disegna il comando di una riga e dice quanto spazio ha preso.
     fn comando(&mut self, riga: &Riga, i: u8, dx: f32, cy: f32, a: f32, vista: (f32, f32)) -> f32 {
-        let s = self.sez as u8;
+        let s = if self.cerca.is_empty() { self.sez as u8 } else { TROVATE };
         let ok = riga.attiva && cy > vista.0 && cy < vista.1;
         let k = |c: D2D1_COLOR_F| D2D1_COLOR_F { a: c.a * a, ..c };
         match &riga.ctrl {
@@ -857,7 +929,7 @@ impl Fin {
         let da_capo = y;
         for g in gr {
             if !g.titolo.is_empty() {
-                self.testo(g.titolo, r(x + 4.0, y, dx - x, 24.0), 12.0, 600, Lato::Sx, false, bianco(T2 * a));
+                self.testo(&g.titolo, r(x + 4.0, y, dx - x, 24.0), 12.0, 600, Lato::Sx, false, bianco(T2 * a));
                 y += 28.0;
             }
             let q = r(x, y, dx - x, RIGA * g.righe.len() as f32);
@@ -911,7 +983,7 @@ impl Fin {
         let e = 1.0 - (1.0 - self.entra).powi(3);
         let (dc, sotto) = (self.rt().clone(), 14.0 * (1.0 - e));
         unsafe { dc.Clear(Some(&col(FONDO, 1.0))) };
-        let gr = pagina(self.sez, &self.fatti);
+        let gr = self.pagina_ora();
 
         if self.sez == BENVENUTO {
             self.benvenuto(&gr, w, e, sotto);
@@ -921,16 +993,20 @@ impl Fin {
         // Elenco a sinistra
         self.pieno(D2D_RECT_F { left: 0.0, top: 0.0, right: LATO, bottom: h }, 0.0, bianco(0.025));
         self.pieno(r(LATO - 1.0, 0.0, 1.0, h), 0.0, bianco(0.05));
+        let cercando = !self.cerca.is_empty();
+        self.casella_cerca();
         let voci = sezioni();
-        let y0 = 20.0;
+        let y0 = 66.0;
         let a = self.insegui(Moto::Barra, self.sez as f32);
-        self.pieno(r(12.0, y0 + 42.0 * a, LATO - 24.0, 38.0), 11.0, col(ACCENTO, 0.16));
-        self.pieno(r(12.0, y0 + 42.0 * a + 11.0, 3.0, 16.0), 1.5, col(ACCENTO, 1.0));
+        if !cercando {
+            self.pieno(r(12.0, y0 + 42.0 * a, LATO - 24.0, 38.0), 11.0, col(ACCENTO, 0.16));
+            self.pieno(r(12.0, y0 + 42.0 * a + 11.0, 3.0, 16.0), 1.5, col(ACCENTO, 1.0));
+        }
         for (i, (nome, icona)) in voci.iter().enumerate() {
             let z = Zona::Sezione(i as u8);
             let q = r(12.0, y0 + 42.0 * i as f32, LATO - 24.0, 38.0);
             let su = self.sopra(z);
-            let qui = i == self.sez;
+            let qui = i == self.sez && !cercando;
             if !qui {
                 self.pieno(q, 11.0, bianco(0.05 * su));
             }
@@ -958,7 +1034,12 @@ impl Fin {
         unsafe { dc.PushAxisAlignedClip(&D2D_RECT_F { left: LATO, top: TESTATA - 6.0, right: w, bottom: h }, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
         let y = TESTATA + sotto - self.scorso;
         let mut fine = y;
-        if self.sez == INFORMAZIONI {
+        if cercando {
+            if gr.is_empty() {
+                self.icona("magnifying-glass", (X0 + dx) * 0.5, y + 120.0, 34.0, bianco(T3 * e));
+                self.testo(tr("Nessuna impostazione trovata"), r(X0, y + 148.0, dx - X0, 26.0), 14.0, 600, Lato::Centro, false, bianco(T2 * e));
+            }
+        } else if self.sez == INFORMAZIONI {
             fine = self.intestazione(X0, dx, y, e);
         } else if self.sez == PRIMO_PIANO {
             fine = self.primo_piano(X0, dx, y, e, vista);
@@ -971,7 +1052,35 @@ impl Fin {
             let lungo = corsa * (h - TESTATA) / (h - TESTATA + self.massimo);
             self.pieno(r(w - 9.0, TESTATA + (corsa - lungo) * self.scorso / self.massimo, 4.0, lungo), 2.0, bianco(0.16));
         }
-        self.testo(voci[self.sez].0, r(X0 + 2.0, 24.0, 400.0, 34.0), 23.0, 650, Lato::Sx, false, bianco(T1));
+        self.testo(if cercando { tr("Risultati") } else { voci[self.sez].0 }, r(X0 + 2.0, 24.0, 400.0, 34.0), 23.0, 650, Lato::Sx, false, bianco(T1));
+    }
+
+    /// In cima all'elenco. Ci si finisce anche solo cominciando a scrivere.
+    fn casella_cerca(&mut self) {
+        let q = r(12.0, 18.0, LATO - 24.0, 34.0);
+        let (qui, cy) = (self.fuoco == Some(Zona::Cerca) || !self.cerca.is_empty(), 35.0);
+        let su = self.sopra(Zona::Cerca);
+        self.pieno(q, 10.0, bianco(0.06 + 0.03 * su));
+        self.contorno(D2D_RECT_F { left: q.left + 0.5, top: q.top + 0.5, right: q.right - 0.5, bottom: q.bottom - 0.5 }, 9.5, 1.0, if qui { col(ACCENTO, 0.75) } else { bianco(0.07) });
+        self.icona("magnifying-glass", q.left + 20.0, cy, 16.0, bianco(T2 + 0.2 * su));
+        self.zone.push((q, Zona::Cerca));
+        let (x, largo) = (q.left + 36.0, q.right - q.left - 64.0);
+        if self.cerca.is_empty() {
+            self.testo(tr("Cerca"), r(x, q.top, largo, 34.0), 13.0, 500, Lato::Sx, false, bianco(T3));
+        }
+        let w = self.car.larghezza(&self.cerca, 13.0, 500);
+        if !self.cerca.is_empty() {
+            // Se non ci sta si vede la fine, dove si scrive
+            unsafe { self.rt().PushAxisAlignedClip(&r(x, q.top, largo, 34.0), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            self.testo(&self.cerca, r(x - (w + 3.0 - largo).max(0.0), q.top, w + 20.0, 34.0), 13.0, 500, Lato::Sx, false, bianco(T1));
+            unsafe { self.rt().PopAxisAlignedClip() };
+            let v = self.sopra(Zona::Pulisci);
+            self.icona("x!", q.right - 17.0, cy, 11.0, bianco(T2 + 0.3 * v));
+            self.zone.push((r(q.right - 32.0, q.top, 32.0, 34.0), Zona::Pulisci));
+        }
+        if self.fuoco == Some(Zona::Cerca) {
+            self.pieno(r(x + (w + 1.0).min(largo - 2.0), cy - 8.0, 1.5, 16.0), 0.0, col(ACCENTO, 0.95));
+        }
     }
 
     fn marchio(&self, x: f32, y: f32, k: f32, a: f32) {
@@ -1109,7 +1218,44 @@ impl Fin {
 
     // ── Cosa succede ─────────────────────────────────────────────────────────
 
+    /// Quello che c'è scritto adesso: la pagina scelta o ciò che si è trovato.
+    fn pagina_ora(&self) -> Vec<Gruppo> {
+        if self.cerca.is_empty() { pagina(self.sez, &self.fatti) } else { cerca(&self.cerca, &self.fatti) }
+    }
+
+    fn cerca_cosa(&mut self, nuova: String) {
+        // Le righe sono altre: interruttori e segni non devono scivolare da quelle di prima
+        self.moti.retain(|k, _| !matches!(k, Moto::Acceso(TROVATE, _) | Moto::Dove(TROVATE, _) | Moto::Quanto(TROVATE, _)));
+        if self.cerca.is_empty() != nuova.is_empty() {
+            self.entra = 0.0;
+        }
+        (self.scorso, self.scorri, self.massimo) = (0.0, 0.0, 0.0);
+        self.cerca = nuova;
+        self.fuoco = Some(Zona::Cerca);
+    }
+
+    /// Un carattere scritto. Lo spazio da solo serve a premere quello che è scelto.
+    fn scrive(&mut self, c: char) {
+        if self.sez == BENVENUTO {
+            return;
+        }
+        let mut t = self.cerca.clone();
+        match c {
+            '\u{8}' if !t.is_empty() => {
+                t.pop();
+            }
+            ' ' if t.is_empty() || self.fuoco != Some(Zona::Cerca) => return,
+            c if !c.is_control() && t.chars().count() < 40 => t.push(c),
+            _ => return,
+        }
+        self.cerca_cosa(t);
+    }
+
     fn vai(&mut self, sez: usize) {
+        if !self.cerca.is_empty() {
+            self.cerca_cosa(String::new());
+            self.fuoco = None;
+        }
         if sez != self.sez {
             self.sez = sez;
             (self.scorso, self.scorri, self.massimo, self.entra) = (0.0, 0.0, 0.0, 0.0);
@@ -1120,12 +1266,14 @@ impl Fin {
     }
 
     fn riga(&self, i: u8) -> Option<Riga> {
-        pagina(self.sez, &self.fatti).into_iter().flat_map(|g| g.righe).nth(i as usize)
+        self.pagina_ora().into_iter().flat_map(|g| g.righe).nth(i as usize)
     }
 
     /// Un clic, o Invio. Restituisce ciò che va fatto a stato libero.
     fn agisci(&mut self, z: Zona) -> Option<Fai> {
         match z {
+            Zona::Cerca => self.fuoco = Some(Zona::Cerca),
+            Zona::Pulisci => self.cerca_cosa(String::new()),
             Zona::Sezione(s) => self.vai(s as usize),
             Zona::Inizia => return Some(Fai::Niente),
             Zona::Voce(i) => {
@@ -1144,6 +1292,7 @@ impl Fin {
                             crate::attese::aggiorna_percorsi(&cfg);
                         }
                     }
+                    Fai::Voce(v) => crate::cambia_config(&self.data, &self.cmd, |c| voci::cambia(&mut c.in_vista, v)),
                     Fai::Schermo => {
                         let id = quali_schermi(&self.fatti.schermi, "").1.get(n as usize).cloned().unwrap_or_default();
                         crate::cambia_config(&self.data, &self.cmd, |c| c.schermo = id);
@@ -1184,11 +1333,12 @@ impl Fin {
 
     /// Dove può fermarsi il fuoco, in ordine.
     fn tappe(&self) -> Vec<Zona> {
-        let mut v = if self.sez == BENVENUTO { vec![] } else { vec![Zona::Sezione(self.sez as u8)] };
-        if self.sez == PRIMO_PIANO {
+        let cercando = !self.cerca.is_empty();
+        let mut v = if self.sez == BENVENUTO { vec![] } else if cercando { vec![Zona::Cerca] } else { vec![Zona::Sezione(self.sez as u8)] };
+        if self.sez == PRIMO_PIANO && !cercando {
             v.extend((0..self.fatti.possibili.len()).map(|i| Zona::Voce(i as u8)));
         }
-        for (i, r) in pagina(self.sez, &self.fatti).into_iter().flat_map(|g| g.righe).enumerate() {
+        for (i, r) in self.pagina_ora().into_iter().flat_map(|g| g.righe).enumerate() {
             if r.attiva && !matches!(r.fai, Fai::Niente) {
                 v.push(Zona::Riga(i as u8, 0));
             }
@@ -1205,6 +1355,7 @@ impl Fin {
             let base = |z: Zona| if let Zona::Riga(i, _) = z { Zona::Riga(i, 0) } else { z };
             let i = se.fuoco.and_then(|f| v.iter().position(|z| *z == base(f)));
             let n = v.len() as i32;
+            // Dalla casella vuota si va alla pagina
             se.fuoco = Some(v[i.map_or(if passo > 0 { 0 } else { n - 1 }, |i| (i as i32 + passo).rem_euclid(n)) as usize]);
             if let Some(Zona::Riga(i, _)) = se.fuoco {
                 if let Some((_, su, giu)) = se.posti.iter().find(|p| p.0 == i).copied() {
@@ -1552,7 +1703,19 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
         }
         WM_KEYDOWN => {
             if wp.0 == VK_ESCAPE.0 as usize {
-                let _ = DestroyWindow(h);
+                // Prima svuota la ricerca, poi chiude
+                let cercava = con(|f| {
+                    let si = !f.cerca.is_empty();
+                    if si {
+                        f.cerca_cosa(String::new());
+                        f.ultimo = Instant::now();
+                        f.ridisegna();
+                    }
+                    si
+                });
+                if cercava != Some(true) {
+                    let _ = DestroyWindow(h);
+                }
                 return LRESULT(0);
             }
             let indietro = GetKeyState(VK_SHIFT.0 as i32) < 0;
@@ -1563,6 +1726,21 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 r
             });
             esterno(h, fai.flatten());
+            LRESULT(0)
+        }
+        WM_CHAR => {
+            // Ctrl+F arriva come carattere 6
+            if let Some(c) = char::from_u32(wp.0 as u32) {
+                con(|f| {
+                    if c == '\u{6}' && f.sez != BENVENUTO {
+                        f.fuoco = Some(Zona::Cerca);
+                    } else {
+                        f.scrive(c);
+                    }
+                    f.ultimo = Instant::now();
+                    f.ridisegna();
+                });
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -1584,6 +1762,10 @@ pub fn foto(data: SharedData, sez: usize, scala: f32) -> (Vec<u8>, u32, u32) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let mut f = Fin::new(data, cmd, GENERALE).unwrap();
         (f.sez, f.dpi) = (sez, 96.0 * scala);
+        if let Ok(t) = std::env::var("CERCA") {
+            f.cerca_cosa(t);
+            f.entra = 1.0;
+        }
         f.fatti.citta = Some("Milano".into());
         f.fatti.terminale = (0..4).map(|i| (i, if i < 2 { Stato::Acceso } else { Stato::Spento })).collect();
         f.fatti.consumo = Some((0.3, 61.0));
@@ -1716,6 +1898,64 @@ mod tests {
         assert_eq!(f.fuoco, Some(Zona::Riga(4, 0)), "all'indietro si riparte dal fondo");
         f.tasto(VK_SPACE, false);
         assert!(f.data.lock().unwrap().config.capturable);
+    }
+
+    #[test]
+    fn si_cerca_scrivendo() {
+        let _g = crate::lingua::prova(Lingua::Italiano);
+        let mut f = fin();
+        let titoli = |f: &Fin| f.pagina_ora().into_iter().flat_map(|g| g.righe).map(|r| r.titolo.into_owned()).collect::<Vec<_>>();
+        "LUMINOSITA".chars().for_each(|c| f.scrive(c));
+        assert_eq!((titoli(&f), f.fuoco), (vec!["Seconda barra del Centro".to_string()], Some(Zona::Cerca)), "senza accento e in maiuscolo");
+        // La riga trovata è quella vera
+        f.agisci(Zona::Riga(0, 1));
+        assert!(f.data.lock().unwrap().config.luminosita);
+        // Lo spazio scrive nella casella; su una riga la preme
+        f.cerca_cosa(String::new());
+        "copia testo".chars().for_each(|c| f.scrive(c));
+        assert_eq!(f.cerca, "copia testo");
+        let i = titoli(&f).iter().position(|t| t == "Copia testo dallo schermo").unwrap() as u8;
+        f.fuoco = Some(Zona::Riga(i, 0));
+        f.scrive(' ');
+        assert_eq!(f.cerca, "copia testo");
+        f.tasto(VK_SPACE, false);
+        assert!(!f.data.lock().unwrap().config.testo);
+        // Le voci della pillola si trovano anche se nella loro pagina non sono righe
+        f.cerca_cosa("rete pillola".into());
+        assert_eq!(titoli(&f).len(), 1);
+        f.agisci(Zona::Riga(0, 0));
+        assert!(f.data.lock().unwrap().config.in_vista.contains(&Voce::Rete));
+        f.cerca_cosa("zzz".into());
+        assert!(titoli(&f).is_empty() && f.tappe() == [Zona::Cerca]);
+        f.tasto(VK_TAB, false);
+        "\u{8}\u{8}\u{8}\u{8}".chars().for_each(|c| f.scrive(c));
+        assert!(f.cerca.is_empty());
+        // Scegliere una pagina chiude la ricerca
+        f.scrive('a');
+        f.agisci(Zona::Sezione(0));
+        assert!(f.cerca.is_empty() && f.sez == 0);
+        f.vai(BENVENUTO);
+        f.scrive('a');
+        assert!(f.cerca.is_empty(), "nel benvenuto non c'è la casella");
+    }
+
+    #[test]
+    fn essenziale_e_completo_non_buttano_le_scelte() {
+        let mut c = AppConfig { scala: 120, allarme_gpu: 70, ..Default::default() };
+        assert_eq!(c.livello(), 1);
+        c.cambia_livello(0);
+        assert!(c.livello() == 0 && c.schede.media && !c.schede.timer && !c.appunti);
+        assert_eq!((c.scala, c.allarme_gpu, c.in_vista.len()), (120, 70, 3), "il resto non si tocca");
+        c.schede.timer = true;
+        c.avvisa.batteria = true;
+        assert_eq!(c.livello(), 2);
+        let mie = c.clone();
+        c.cambia_livello(1);
+        assert!(c.livello() == 1 && c.appunti && c.avvisa.batteria);
+        c.cambia_livello(2);
+        assert_eq!((c.schede, c.bolla, c.avvisa, c.appunti), (mie.schede, mie.bolla, mie.avvisa, mie.appunti));
+        c.cambia_livello(2);
+        assert_eq!(c.livello(), 2);
     }
 
     #[test]

@@ -66,6 +66,7 @@ impl Ritaglio {
 enum Ordine {
     Leggi,
     Rimetti(u64),
+    Copia(Arc<str>),
 }
 
 static FILA: OnceLock<Mutex<mpsc::Sender<Ordine>>> = OnceLock::new();
@@ -85,6 +86,11 @@ pub fn cambiati() {
 /// Rimette negli appunti una cosa copiata prima.
 pub fn rimetti(id: u64) {
     manda(Ordine::Rimetti(id));
+}
+
+/// Mette negli appunti un testo nostro.
+pub fn copia(t: String) {
+    manda(Ordine::Copia(t.into()));
 }
 
 pub fn togli(data: &SharedData, id: u64) {
@@ -138,6 +144,9 @@ pub fn avvia(hwnd: HWND, data: SharedData) {
                     if let Some(c) = c {
                         scrivi(HWND(h as *mut _), &c);
                     }
+                }
+                Ordine::Copia(t) => {
+                    scrivi(HWND(h as *mut _), &Cosa::Testo(t));
                 }
             }
         }
@@ -229,7 +238,7 @@ fn aggiungi(v: &mut Vec<Ritaglio>, cosa: Cosa) {
 }
 
 /// Le prime righe, senza rientri e spazi doppi.
-fn anteprima(t: &str) -> String {
+pub fn anteprima(t: &str) -> String {
     let mut s = String::new();
     for r in t.lines().map(str::trim).filter(|r| !r.is_empty()).take(7) {
         if !s.is_empty() {

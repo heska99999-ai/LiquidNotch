@@ -86,6 +86,7 @@ pub enum HitId {
     CcAppVol2,
     // Quick Actions & Glass/Utility Toggles
     ActSnip,
+    ActTesto,
     ActNightLight,
     ActTaskMgr,
     // Media Tab

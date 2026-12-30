@@ -35,6 +35,7 @@ mod schermi;
 mod scorciatoia;
 mod state;
 mod t3;
+mod testo;
 mod theme;
 mod voci;
 
@@ -219,7 +220,10 @@ unsafe fn applica(hwnd: HWND) {
     }
     decidi_risparmio(cfg.prestazioni);
     if cambia(|c| c.scorciatoia as i64) {
-        scorciatoia::registra(hwnd, cfg.scorciatoia);
+        scorciatoia::registra(hwnd, scorciatoia::PANNELLO, cfg.scorciatoia);
+    }
+    if cambia(|c| if c.testo { c.scorciatoia_testo as i64 } else { 0 }) {
+        scorciatoia::registra(hwnd, scorciatoia::TESTO, if cfg.testo { cfg.scorciatoia_testo } else { 0 });
     }
     if cambia(|c| c.lingua as i64) {
         monitors::tray_remove(hwnd);
@@ -562,6 +566,14 @@ impl UiState {
         if !me.0.is_empty() {
             let _ = self.cmd_tx.send(BackendCommand::Finestra(finestre::Chi::Lettore { app: me.0, titolo: me.1 }));
         }
+    }
+
+    /// Si chiude, poi si riquadra il testo da copiare.
+    fn copia_testo(&mut self) {
+        let fissato = self.data.lock().map(|g| g.config.pinned).unwrap_or(false);
+        let attesa = if self.is_expanded(fissato) { 320 } else { 0 };
+        self.expanded_hover = false;
+        testo::scegli(self.data.clone(), attesa);
     }
 
     /// Clic su un avviso.
@@ -1644,6 +1656,7 @@ unsafe fn wnd_proc_inner(
                                     ui.expanded_hover = false;
                                     let _ = ui.cmd_tx.send(BackendCommand::QuickSnippingTool);
                                 }
+                                HitId::ActTesto => ui.copia_testo(),
                                 HitId::ActNightLight => {
                                     let _ = ui.cmd_tx.send(BackendCommand::Notturna);
                                 }
@@ -1892,6 +1905,14 @@ unsafe fn wnd_proc_inner(
         WM_ESCI => {
             finestra::chiudi();
             let _ = DestroyWindow(hwnd);
+            LRESULT(0)
+        }
+        WM_HOTKEY if wparam.0 == scorciatoia::TESTO => {
+            UI.with(|c| {
+                if let Some(ui) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
+                    ui.copia_testo();
+                }
+            });
             LRESULT(0)
         }
         WM_HOTKEY => {

@@ -55,6 +55,9 @@ pub enum Tipo {
     Partita,
     Allarme,
     Schermata,
+    /// Letto dallo schermo e messo negli appunti
+    Testo,
+    TestoNo,
     /// Un agente IA sta per finire la quota
     Quota,
     InCarica,
@@ -87,12 +90,13 @@ impl Tipo {
             Tipo::Quota => 14,
             Tipo::InCarica | Tipo::Staccata | Tipo::Scarica => 15,
             Tipo::Aggiorna | Tipo::Aggiornato => 16,
+            Tipo::Testo | Tipo::TestoNo => 17,
         }
     }
 
     /// Ha un suo interruttore: non dipende da "Attività dal vivo".
     pub fn proprio(self) -> bool {
-        matches!(self.gruppo(), 10..=12 | 14..=16)
+        matches!(self.gruppo(), 10..=12 | 14..=17)
     }
 
     /// Acceso nelle impostazioni?
@@ -116,7 +120,7 @@ impl Tipo {
 
     /// Per quanti secondi vale ancora la pena mostrarlo (es. eravamo nascosti dietro a un gioco).
     pub fn scade(self) -> u64 {
-        if self.proprio() { 900 } else { 4 }
+        if self.proprio() && self.gruppo() != 17 { 900 } else { 4 }
     }
 
     /// Una riga sola, più stretto.
@@ -131,6 +135,7 @@ impl Tipo {
             Tipo::T3Aspetta | Tipo::Partita => 12.0,
             Tipo::Allarme | Tipo::Quota | Tipo::Scarica | Tipo::Aggiorna | Tipo::Aggiornato => 8.0,
             Tipo::Schermata => 6.0,
+            Tipo::Testo | Tipo::TestoNo => 4.0,
             Tipo::Brano | Tipo::Audio | Tipo::Disco | Tipo::Controller | Tipo::Sblocco => 3.0,
             _ if self.breve() => 1.5,
             _ => 2.4,
@@ -140,7 +145,7 @@ impl Tipo {
     pub fn tinta(self) -> Option<[u8; 3]> {
         match self {
             Tipo::Brano => None,
-            Tipo::Audio | Tipo::Scaricato | Tipo::Schermata | Tipo::Aggiorna => Some(ACCENTO),
+            Tipo::Audio | Tipo::Scaricato | Tipo::Schermata | Tipo::Testo | Tipo::Aggiorna => Some(ACCENTO),
             Tipo::Controller => Some(VIOLA),
             Tipo::Disco | Tipo::Sblocco | Tipo::Maiusc | Tipo::UsaCam => Some(VERDE),
             Tipo::MicAcceso | Tipo::UsaMic => Some(ARANCIO),
@@ -150,7 +155,7 @@ impl Tipo {
             Tipo::Staccata => Some(ACCENTO),
             Tipo::Partita => Some(VIOLA),
             Tipo::MicSpento | Tipo::T3Errore | Tipo::Allarme => Some(ROSSO),
-            Tipo::ControllerVia | Tipo::DiscoVia | Tipo::MaiuscVia => Some([150, 150, 165]),
+            Tipo::ControllerVia | Tipo::DiscoVia | Tipo::MaiuscVia | Tipo::TestoNo => Some([150, 150, 165]),
         }
     }
 }
@@ -200,6 +205,7 @@ impl Evento {
             Tipo::Aggiorna => Dove::Aggiornamenti,
             Tipo::Aggiornato => Dove::Novita,
             Tipo::Sblocco => Dove::Scheda(ActiveTab::Casa),
+            Tipo::Testo if !self.apri.is_empty() => Dove::Scheda(ActiveTab::Appunti),
             _ if !self.apri.is_empty() => Dove::Apri(self.apri.clone()),
             _ => Dove::Niente,
         }

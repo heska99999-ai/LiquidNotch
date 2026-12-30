@@ -104,6 +104,25 @@ pub struct AppConfig {
     pub rispondi: bool,
     /// Anche a Codex, che intanto non mostra la sua finestra: per questo va acceso apposta
     pub rispondi_codex: bool,
+    /// Copiare il testo da una zona dello schermo
+    pub testo: bool,
+    /// 0 = nessuna, poi l'indice in `scorciatoia::PER_IL_TESTO`
+    pub scorciatoia_testo: u8,
+    /// Cosa si vedeva prima di passare a Essenziale o Completo, per poterci tornare
+    pub mie: Option<Insieme>,
+}
+
+/// Quello che si vede, tutto insieme: schede, avvisi e bolla. Aspetto, lingua, agenti e soglie non c'entrano.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Insieme {
+    pub schede: Schede,
+    pub bolla: Bolla,
+    pub avvisi: bool,
+    pub avvisa: Avvisa,
+    pub appunti: bool,
+    pub partite: bool,
+    pub testo: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -207,6 +226,52 @@ impl AppConfig {
         }
     }
 
+    fn insieme(&self) -> Insieme {
+        Insieme { schede: self.schede, bolla: self.bolla, avvisi: self.avvisi, avvisa: self.avvisa, appunti: self.appunti, partite: self.partite, testo: self.testo }
+    }
+
+    fn metti(&mut self, i: Insieme) {
+        (self.schede, self.bolla, self.avvisi, self.avvisa) = (i.schede, i.bolla, i.avvisi, i.avvisa);
+        (self.appunti, self.partite, self.testo) = (i.appunti, i.partite, i.testo);
+    }
+
+    /// 0 = essenziale, 1 = completo. La batteria e la luce di chi aspetta restano come sono: hanno a che fare col PC e con gli agenti.
+    fn pronto(&self, livello: usize) -> Insieme {
+        let suoi = Avvisa { batteria: self.avvisa.batteria, attesa: self.avvisa.attesa, ..Default::default() };
+        let tutto = Insieme { schede: Schede::default(), bolla: Bolla::default(), avvisi: true, avvisa: suoi, appunti: true, partite: true, testo: true };
+        if livello == 1 {
+            return tutto;
+        }
+        Insieme {
+            schede: Schede { casa: true, media: true, sistema: false, timer: false, ripiano: false, agenti: false },
+            bolla: Bolla { ripiano: false, ..tutto.bolla },
+            avvisa: Avvisa { brani: false, scaricati: false, tasti: false, schermate: false, saluto: false, ..suoi },
+            appunti: false,
+            partite: false,
+            testo: false,
+            ..tutto
+        }
+    }
+
+    /// 0 = essenziale, 1 = completo, 2 = scelto voce per voce.
+    pub fn livello(&self) -> usize {
+        (0..2).find(|l| self.pronto(*l) == self.insieme()).unwrap_or(2)
+    }
+
+    /// Le scelte fatte a mano non si buttano: si ritrovano scegliendo 2.
+    pub fn cambia_livello(&mut self, a: usize) {
+        let ora = self.livello();
+        if a == ora {
+            return;
+        }
+        if ora == 2 {
+            self.mie = Some(self.insieme());
+        }
+        if let Some(i) = if a < 2 { Some(self.pronto(a)) } else { self.mie } {
+            self.metti(i);
+        }
+    }
+
     /// Valori scritti a mano nel file: si riportano dentro i limiti.
     pub fn sistema_valori(&mut self) {
         self.scala = self.scala.clamp(80, 150);
@@ -219,6 +284,9 @@ impl AppConfig {
         }
         if self.scorciatoia as usize >= crate::scorciatoia::SCELTE.len() {
             self.scorciatoia = 0;
+        }
+        if self.scorciatoia_testo as usize >= crate::scorciatoia::PER_IL_TESTO.len() {
+            self.scorciatoia_testo = 0;
         }
     }
 }
@@ -266,6 +334,9 @@ impl Default for AppConfig {
             chiedono: true,
             rispondi: true,
             rispondi_codex: false,
+            testo: true,
+            scorciatoia_testo: 0,
+            mie: None,
         }
     }
 }

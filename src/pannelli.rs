@@ -726,6 +726,8 @@ impl Renderer {
                 }
                 None => tondo(self, "frame-corners", 0.0, 0.0, 1.0),
             },
+            Tipo::Testo => tondo(self, "text-aa", 0.0, 0.0, 1.0),
+            Tipo::TestoNo => tondo(self, "text-aa", scossa(0.3), 0.0, 1.0),
             Tipo::Partita => tondo(self, "game-controller", scossa(0.45), 0.0, 1.0),
             Tipo::Quota => tondo(self, "robot", scossa(0.3), 0.0, 1.0),
             Tipo::Aggiorna => tondo(self, "download-simple", 0.0, -8.0 * (1.0 - balzo(t - 0.12)), 1.0),
@@ -996,8 +998,18 @@ impl Renderer {
         ];
         for (i, (id, nome, stato, simbolo, acceso)) in voci.into_iter().enumerate() {
             let q = r(gx + (lw + 10.0) * (i % 2) as f32, y + PASSO * (i / 2) as f32, lw, H);
-            self.capsula(i + 1, q, simbolo, nome, stato, acceso, 10.0, m, id);
+            let testo = id == HitId::ActSnip && d.config.testo;
+            self.capsula(i + 1, q, simbolo, nome, stato, acceso, if testo { 40.0 } else { 10.0 }, m, id);
             self.zona(ok, q, id);
+            if testo {
+                // Stessa tessera, l'altra cosa che si prende dallo schermo
+                let (x, cy) = (q.right - 23.0, (q.top + q.bottom) * 0.5);
+                let h = m.hover[HitId::ActTesto as usize];
+                self.alfa = base * cascata(m, i + 1);
+                self.pulsante_tondo(x, cy, 14.0, h, m.press[HitId::ActTesto as usize], bianco(0.10 + 0.10 * h), |se| se.icona("text-aa", x, cy, 15.0, bianco(0.86 + 0.14 * h)));
+                self.alfa = base;
+                self.zona(ok, r(x - 19.0, cy - 20.0, 40.0, 40.0), HitId::ActTesto);
+            }
         }
     }
 
