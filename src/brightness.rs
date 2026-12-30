@@ -6,8 +6,6 @@ use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitors, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
     GetPhysicalMonitorsFromHMONITOR, SetMonitorBrightness, PHYSICAL_MONITOR,
 };
-use windows::Win32::Foundation::POINT;
-use windows::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTOPRIMARY};
 
 use crate::state::SharedData;
 
@@ -24,9 +22,10 @@ struct DdcMonitor {
 }
 
 impl DdcMonitor {
-    fn open_primary() -> Option<(Self, f32)> {
+    /// Quello su cui sta il notch
+    fn apri() -> Option<(Self, f32)> {
         unsafe {
-            let hmon = MonitorFromPoint(POINT { x: 100, y: 100 }, MONITOR_DEFAULTTOPRIMARY);
+            let hmon = crate::schermi::attuale();
             let mut count = 0u32;
             if GetNumberOfPhysicalMonitorsFromHMONITOR(hmon, &mut count).is_err() || count == 0 {
                 return None;
@@ -112,6 +111,7 @@ pub fn spawn_brightness_worker(data: SharedData, rx: Receiver<BrightnessCommand>
         let mut last_write = crate::fa(Duration::from_secs(1));
         let mut last_sync = Instant::now();
         let mut last_open_try = crate::fa(Duration::from_secs(30));
+        let mut schermo = crate::schermi::attuale();
 
         loop {
             // Con la barra tolta il monitor non si interroga proprio: certi rallentano a ogni domanda
@@ -122,6 +122,16 @@ pub fn spawn_brightness_worker(data: SharedData, rx: Receiver<BrightnessCommand>
                 match rx.recv_timeout(Duration::from_secs(1)) {
                     Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     _ => continue,
+                }
+            }
+            // Il notch è passato su un altro schermo: la barra adesso è di quello
+            let qui = crate::schermi::attuale();
+            if qui != schermo {
+                schermo = qui;
+                (ddc, pending_target) = (None, None);
+                (last_sync, last_open_try) = (crate::fa(Duration::from_secs(20)), crate::fa(Duration::from_secs(30)));
+                if let Ok(mut g) = data.lock() {
+                    g.brightness.available = false;
                 }
             }
             // Short wait when a debounced hardware write is pending, long quiet wait at rest (~0% CPU)
@@ -177,7 +187,7 @@ pub fn spawn_brightness_worker(data: SharedData, rx: Receiver<BrightnessCommand>
                 if last_write.elapsed() >= Duration::from_millis(45) {
                     if ddc.is_none() && last_open_try.elapsed() >= Duration::from_secs(5) {
                         last_open_try = Instant::now();
-                        if let Some((mon, _)) = DdcMonitor::open_primary() {
+                        if let Some((mon, _)) = DdcMonitor::apri() {
                             ddc = Some(mon);
                         }
                     }
@@ -185,7 +195,7 @@ pub fn spawn_brightness_worker(data: SharedData, rx: Receiver<BrightnessCommand>
                         if !mon.write_level(target) {
                             // Monitor handle stale (e.g. woke from sleep): reopen once and retry
                             ddc = None;
-                            if let Some((fresh, _)) = DdcMonitor::open_primary() {
+                            if let Some((fresh, _)) = DdcMonitor::apri() {
                                 let _ = fresh.write_level(target);
                                 ddc = Some(fresh);
                             }
@@ -199,7 +209,7 @@ pub fn spawn_brightness_worker(data: SharedData, rx: Receiver<BrightnessCommand>
                 // Periodic sync in case brightness changed via physical monitor OSD
                 last_sync = Instant::now();
                 if ddc.is_none() {
-                    if let Some((mon, level)) = DdcMonitor::open_primary() {
+                    if let Some((mon, level)) = DdcMonitor::apri() {
                         ddc = Some(mon);
                         current_level = level;
                         if let Ok(mut guard) = data.lock() {
@@ -239,7 +249,7 @@ mod tests {
     #[test]
     fn ddc_live_read_smoke_check() {
         // Read-only DDC/CI check (does not alter user's current brightness)
-        if let Some((_mon, level)) = DdcMonitor::open_primary() {
+        if let Some((_mon, level)) = DdcMonitor::apri() {
             assert!((0.0..=1.0).contains(&level));
         }
     }

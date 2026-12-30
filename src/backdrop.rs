@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
     D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
-use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_MODE_ROTATION_IDENTITY, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
     IDXGIResource, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO, DXGI_OUTDUPL_MOVE_RECT,
@@ -412,6 +412,10 @@ fn create_session(region: (i32, i32, u32, u32)) -> Option<Session> {
         let (adapter, output) = chosen.or(fallback)?;
         let desc = output.GetDesc().ok()?;
         let r = desc.DesktopCoordinates;
+        // Su uno schermo girato la copia arriva coricata: lì si passa dalla foto ogni tanto
+        if desc.Rotation.0 > DXGI_MODE_ROTATION_IDENTITY.0 {
+            return None;
+        }
 
         let mut dev: Option<ID3D11Device> = None;
         let mut ctx: Option<ID3D11DeviceContext> = None;

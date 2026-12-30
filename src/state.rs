@@ -62,8 +62,13 @@ pub struct AppConfig {
     pub apri_con_clic: bool,
     /// 0 = nessuna, poi l'indice in `scorciatoia::SCELTE`
     pub scorciatoia: u8,
-    /// Dimensione in percentuale
+    /// Dimensione del pannello, in percentuale
     pub scala: u32,
+    /// Quella della pillola; 0 = come il pannello, per chi arriva da una versione in cui era una sola
+    #[serde(default)]
+    pub scala_pillola: u32,
+    /// Vedi `schermi`
+    pub schermo: String,
     /// Cosa mostra la pillola accanto all'ora, in quest'ordine
     pub in_vista: Vec<Voce>,
     /// Quale agente IA in primo piano; vuoto = quello più usato
@@ -205,6 +210,7 @@ impl AppConfig {
     /// Valori scritti a mano nel file: si riportano dentro i limiti.
     pub fn sistema_valori(&mut self) {
         self.scala = self.scala.clamp(80, 150);
+        self.scala_pillola = if self.scala_pillola == 0 { self.scala } else { self.scala_pillola.clamp(80, 150) };
         let mut viste = Vec::new();
         self.in_vista.retain(|v| !viste.contains(v) && { viste.push(*v); true });
         self.in_vista.truncate(MASSIME);
@@ -238,6 +244,8 @@ impl Default for AppConfig {
             apri_con_clic: false,
             scorciatoia: 0,
             scala: 100,
+            scala_pillola: 100,
+            schermo: String::new(),
             in_vista: crate::voci::di_partenza(),
             agente: String::new(),
             quota_rimasta: true,

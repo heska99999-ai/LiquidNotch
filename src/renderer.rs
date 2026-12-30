@@ -43,6 +43,10 @@ pub struct Renderer {
     pub(crate) tondo: ID2D1StrokeStyle,
     pub(crate) car: Caratteri,
     pub scale: f32,
+    /// Quanto sono grandi pillola e pannello rispetto alla tela, che basta per il più grande dei due
+    taglie: (f32, f32),
+    /// Quella dell'ultimo fotogramma: mentre si apre passa dall'una all'altra
+    taglia: f32,
     dpi: f32,
     hwnd: HWND,
     pub(crate) copertina: Option<Copertina>,
@@ -56,6 +60,7 @@ pub struct Renderer {
     pub hit_zones: Vec<HitZone>,
     /// Zona cliccabile in DIP, calcolata sulle forme di arrivo.
     pub area: D2D_RECT_F,
+    taglia_area: f32,
     pub scrubber_rect: Option<D2D_RECT_F>,
     pub vol_slider_rect: Option<D2D_RECT_F>,
     pub cc_vol_slider_rect: Option<D2D_RECT_F>,
@@ -149,7 +154,10 @@ pub fn tratto_tondo(f: &ID2D1Factory) -> windows::core::Result<ID2D1StrokeStyle>
 }
 
 impl Renderer {
-    pub fn new(dpi: f32) -> windows::core::Result<Self> {
+    pub fn new(dpi: u32, pillola: u32, pannello: u32) -> windows::core::Result<Self> {
+        let grande = pillola.max(pannello).max(1);
+        let taglie = (pillola as f32 / grande as f32, pannello as f32 / grande as f32);
+        let dpi = (dpi.max(96) as f32 * grande as f32 / 100.0).max(72.0);
         let dpi = dpi.max(72.0);
         unsafe {
             let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
@@ -164,6 +172,9 @@ impl Renderer {
                 tondo,
                 car: Caratteri::new()?,
                 scale: dpi / 96.0,
+                taglie,
+                taglia: taglie.0,
+                taglia_area: taglie.0,
                 dpi,
                 hwnd: HWND::default(),
                 copertina: None,
@@ -206,7 +217,27 @@ impl Renderer {
         self.gpu.dimensioni()
     }
 
-    pub fn update_dpi(&mut self, dpi: f32) {
+    /// `dpi` di Windows, e le due dimensioni in percentuale.
+    pub fn misura(&mut self, dpi: u32, pillola: u32, pannello: u32) {
+        let grande = pillola.max(pannello).max(1);
+        self.taglie = (pillola as f32 / grande as f32, pannello as f32 / grande as f32);
+        self.update_dpi(dpi.max(96) as f32 * grande as f32 / 100.0);
+    }
+
+    /// Da pixel della finestra a coordinate del disegno.
+    pub fn punto(&self, x: i32, y: i32) -> (f32, f32) {
+        let (s, c) = (self.scale * self.taglia, CANVAS_W * 0.5);
+        (x as f32 / s + c - c / self.taglia, y as f32 / s)
+    }
+
+    /// La zona cliccabile in pixel della finestra: sinistra, destra e fondo.
+    pub fn area_pixel(&self) -> (i32, i32, i32) {
+        let (a, c, f) = (self.area, CANVAS_W * 0.5, self.taglia_area);
+        let x = |v: f32| (c + (v - c) * f) * self.scale;
+        (x(a.left) as i32, x(a.right).ceil() as i32, (a.bottom * f * self.scale).ceil() as i32)
+    }
+
+    fn update_dpi(&mut self, dpi: f32) {
         let dpi = dpi.max(72.0);
         if (dpi - self.dpi).abs() >= 0.5 {
             self.dpi = dpi;
@@ -534,7 +565,18 @@ impl Renderer {
         self.ritagli.borrow_mut().retain(|id, _| d.appunti.iter().any(|a| a.id == *id) || m.evento.as_ref().and_then(|e| e.mini.as_ref()).is_some_and(|x| x.0 == *id));
         self.aggiorna_copertina(d.media.album_art.as_ref());
 
+        // Pillola e pannello hanno ognuno la sua misura. Il disegno non lo sa: si ingrandisce tutto insieme, attorno al centro in alto
+        let taglia = {
+            let (a, b) = self.taglie;
+            a + (b - a) * m.expand_t.pos.clamp(0.0, 1.0)
+        };
+        self.taglia = taglia;
+        let centro = CANVAS_W * 0.5;
+        let (scala_vera, sposta) = (self.scale * taglia, centro - centro / taglia);
+        let ingrandita = Matrix3x2 { M11: taglia, M12: 0.0, M21: 0.0, M22: taglia, M31: centro * (1.0 - taglia), M32: 0.0 };
+
         let mut k = Uniformi::default();
+        k.tela = [taglia / CANVAS_W, taglia / CANVAS_H, centro * (1.0 - taglia) / CANVAS_W, 0.0];
         let sfondo = d.backdrop.frame.as_ref().filter(|_| d.backdrop.available);
         if let Some(f) = sfondo {
             if f.id != self.id_sfondo {
@@ -542,8 +584,8 @@ impl Renderer {
                 self.luma = f.avg_luma;
                 self.gpu.nuovo_sfondo((&f.bgra_premul, f.width, f.height), (&f.sharp_bgra, f.sharp_w, f.sharp_h));
             }
-            let s = self.scale;
-            k.sfondo = [(f.origin_x - win_x) as f32 / s, (f.origin_y - win_y) as f32 / s, s / f.phys_w as f32, s / f.phys_h as f32];
+            let s = scala_vera;
+            k.sfondo = [(f.origin_x - win_x) as f32 / s + sposta, (f.origin_y - win_y) as f32 / s, s / f.phys_w as f32, s / f.phys_h as f32];
         }
         let fume = d.config.glass_theme == GlassTheme::Smoked;
         let chiaro = ((self.luma - 0.40) / 0.40).clamp(0.0, 1.0);
@@ -558,7 +600,7 @@ impl Renderer {
         let attaccato = d.config.style == NotchStyle::BezelNotch;
         let sporge = if attaccato { 60.0 } else { 0.0 };
         let (sx, dx, basso) = (cx - w * 0.5, cx + w * 0.5, alto + h);
-        k.misc = [CANVAS_W, CANVAS_H, self.scale, m.phase];
+        k.misc = [sposta, 0.0, scala_vera, m.phase];
         k.corpo = [cx, (alto - sporge + basso) * 0.5, w * 0.5, (h + sporge) * 0.5];
         k.forma = [m.bottom_r.pos.max(8.0), if attaccato { m.ear_r.pos * 1.7 } else { 0.0 }, sporge, if fume { 1.0 } else { 0.85 }];
 
@@ -614,6 +656,7 @@ impl Renderer {
             if compatto > 0.004 {
                 dc.SetTarget(&tele[2]);
                 dc.Clear(Some(&vuoto));
+                dc.SetTransform(&ingrandita);
                 let a = 1.0 - morbido(0.0, 0.55, hud);
                 // Dove finisce la pillola: sotto, se c'è, sta la riga di chi aspetta
                 let mezzo = if m.piano > 0.0 { basso.min(alto + m.piano) } else { basso };
@@ -654,7 +697,7 @@ impl Renderer {
                     M11: scala, M12: 0.0, M21: 0.0, M22: scala,
                     M31: cx * (1.0 - scala),
                     M32: alto * (1.0 - scala),
-                };
+                } * ingrandita;
                 if tr < 0.995 {
                     dc.SetTarget(&tele[1]);
                     dc.Clear(Some(&vuoto));
@@ -671,7 +714,7 @@ impl Renderer {
             }
             self.alfa = 1.0;
             let ok = dc.EndDraw(None, None).is_ok();
-            if !ok || self.gpu.componi(&k, (win_x, win_y), ((basso + 34.0) * self.scale) as u32).is_err() {
+            if !ok || self.gpu.componi(&k, (win_x, win_y), ((basso + 34.0) * scala_vera) as u32).is_err() {
                 self.ricrea();
             }
         }
@@ -690,15 +733,11 @@ impl Renderer {
             a.right += 8.0 + th;
         }
         self.area = a;
+        self.taglia_area = if aperto { self.taglie.1 } else { self.taglie.0 };
 
         // Da chiusi e fermi il vetro mostra solo la striscia in alto (48 = quanto pescano sfocatura e lente)
         let fermi = m.h.is_at_rest() && m.top_y.is_at_rest() && m.expand_t.is_at_rest();
-        let utile = if aperto || !fermi { 0 } else { ((a.bottom + 48.0) * self.scale) as i32 };
+        let utile = if aperto || !fermi { 0 } else { ((a.bottom + 48.0) * scala_vera) as i32 };
         crate::monitors::backdrop::altezza_utile(utile);
     }
-}
-
-pub fn screen_center_x(win_phys_w: i32) -> i32 {
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN};
-    (unsafe { GetSystemMetrics(SM_CXSCREEN) } - win_phys_w) / 2
 }

@@ -100,6 +100,11 @@ fn dati(sfondo: &[u8], w: u32, h: u32) -> AppData {
     d
 }
 
+/// PILLOLA=80 PANNELLO=100: le due dimensioni, mai oltre 100 perché lo sfondo è quello.
+fn taglia(nome: &str) -> u32 {
+    std::env::var(nome).ok().and_then(|s| s.parse().ok()).unwrap_or(100)
+}
+
 pub fn esegui(sfondo_path: &str, out: &str) {
     // SCALA=2 per foto nitide: anche lo sfondo dev'essere grande il doppio
     let scala: f32 = std::env::var("SCALA").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
@@ -136,7 +141,7 @@ pub fn esegui(sfondo_path: &str, out: &str) {
     if std::env::var_os("FILM").is_some() {
         return film(d, w, h, scala);
     }
-    let mut r = Renderer::new(96.0 * scala).expect("renderer");
+    let mut r = Renderer::new((96.0 * scala) as u32, taglia("PILLOLA"), taglia("PANNELLO")).expect("renderer");
     let mut m = MotionState::new();
     let mut tab = ActiveTab::ControlCenter;
     let mut aperto = false;
@@ -493,7 +498,7 @@ fn film(mut d: AppData, w: u32, h: u32, scala: f32) {
         Ok("reply") => &reply,
         _ => &demo,
     };
-    let mut r = Renderer::new(96.0 * scala).expect("renderer");
+    let mut r = Renderer::new((96.0 * scala) as u32, taglia("PILLOLA"), taglia("PANNELLO")).expect("renderer");
     let mut m = MotionState::new();
     let (mut tab, mut aperto, mut tira) = (ActiveTab::Casa, false, false);
     let (mut cx, mut cy, mut ca) = (Spring::molla(420.0, 0.55, 1.0), Spring::molla(320.0, 0.55, 1.0), Spring::molla(0.0, 0.3, 1.0));

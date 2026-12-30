@@ -1,0 +1,191 @@
+//! Su quale schermo sta il notch: quello principale, uno scelto, o quello dove si trova il mouse.
+use std::sync::atomic::{AtomicIsize, Ordering};
+
+use windows::core::PCWSTR;
+use windows::Win32::Devices::Display::{
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig, DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+    DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+};
+use windows::Win32::Foundation::{BOOL, LPARAM, POINT, RECT, TRUE};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, DEVMODEW, ENUM_CURRENT_SETTINGS, HDC, HMONITOR,
+    MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
+};
+use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+/// Nelle impostazioni: vuoto = principale, questo = segue il mouse, altrimenti il nome che Windows dà allo schermo.
+pub const MOUSE: &str = "mouse";
+const MONITORINFOF_PRIMARY: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Schermo {
+    /// Resta lo stesso anche dopo averlo staccato e riattaccato
+    pub id: String,
+    pub nome: String,
+    /// "\\.\DISPLAY1"
+    sorgente: String,
+    pub area: RECT,
+    pub principale: bool,
+    h: isize,
+}
+
+/// Dove sta il notch adesso.
+static ATTUALE: AtomicIsize = AtomicIsize::new(0);
+
+fn testo(b: &[u16]) -> String {
+    String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
+}
+
+fn largo(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain([0]).collect()
+}
+
+/// Per ogni sorgente: nome del modello e identificativo.
+fn nomi() -> Vec<(String, String, String)> {
+    unsafe {
+        let (mut np, mut nm) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut np, &mut nm).is_err() {
+            return Vec::new();
+        }
+        let (mut p, mut m) = (vec![Default::default(); np as usize], vec![Default::default(); nm as usize]);
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut np, p.as_mut_ptr(), &mut nm, m.as_mut_ptr(), None).is_err() {
+            return Vec::new();
+        }
+        p[..np as usize].iter().filter_map(|p| {
+            let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: p.sourceInfo.adapterId, id: p.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            let mut t = DISPLAYCONFIG_TARGET_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, size: std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                    adapterId: p.targetInfo.adapterId, id: p.targetInfo.id,
+                },
+                ..Default::default()
+            };
+            let ok = DisplayConfigGetDeviceInfo(&mut s.header) == 0 && DisplayConfigGetDeviceInfo(&mut t.header) == 0;
+            ok.then(|| (testo(&s.viewGdiDeviceName), testo(&t.monitorFriendlyDeviceName), testo(&t.monitorDevicePath)))
+        }).collect()
+    }
+}
+
+/// Il principale per primo, poi gli altri da sinistra a destra.
+pub fn tutti() -> Vec<Schermo> {
+    unsafe extern "system" fn uno(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let mut i = MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
+        if GetMonitorInfoW(h, &mut i as *mut _ as *mut MONITORINFO).as_bool() {
+            let sorgente = testo(&i.szDevice);
+            (*(l.0 as *mut Vec<Schermo>)).push(Schermo {
+                id: sorgente.clone(), nome: String::new(), sorgente, area: i.monitorInfo.rcMonitor,
+                principale: i.monitorInfo.dwFlags & MONITORINFOF_PRIMARY != 0, h: h.0 as isize,
+            });
+        }
+        TRUE
+    }
+    let mut v: Vec<Schermo> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(uno), LPARAM(&mut v as *mut _ as isize));
+    }
+    for (sorgente, nome, id) in nomi() {
+        if let Some(s) = v.iter_mut().find(|s| s.sorgente == sorgente) {
+            s.nome = nome;
+            if !id.is_empty() {
+                s.id = id;
+            }
+        }
+    }
+    in_ordine(&mut v);
+    v
+}
+
+fn in_ordine(v: &mut [Schermo]) {
+    v.sort_by_key(|s| (!s.principale, s.area.left, s.area.top));
+}
+
+fn sotto_al_mouse() -> isize {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+        MonitorFromPoint(p, MONITOR_DEFAULTTOPRIMARY).0 as isize
+    }
+}
+
+/// Quello scelto; se è stato staccato, il principale.
+fn scegli<'a>(v: &'a [Schermo], scelta: &str, mouse: isize) -> Option<&'a Schermo> {
+    v.iter().find(|s| if scelta == MOUSE { s.h == mouse } else { !scelta.is_empty() && s.id == scelta }).or(v.first())
+}
+
+/// Sceglie lo schermo e se lo segna. Restituisce dove sta e quanto ingrandisce Windows.
+pub fn prendi(scelta: &str) -> (RECT, u32) {
+    let v = tutti();
+    let Some(s) = scegli(&v, scelta, sotto_al_mouse()) else { return (RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, 96) };
+    ATTUALE.store(s.h, Ordering::Relaxed);
+    (s.area, dpi(s.h))
+}
+
+/// Il mouse è passato su un altro schermo?
+pub fn mouse_altrove() -> bool {
+    sotto_al_mouse() != ATTUALE.load(Ordering::Relaxed)
+}
+
+pub fn attuale() -> HMONITOR {
+    match ATTUALE.load(Ordering::Relaxed) {
+        0 => unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) },
+        h => HMONITOR(h as *mut _),
+    }
+}
+
+fn dpi(h: isize) -> u32 {
+    let (mut x, mut y) = (96, 96);
+    unsafe {
+        let _ = GetDpiForMonitor(HMONITOR(h as *mut _), MDT_EFFECTIVE_DPI, &mut x, &mut y);
+    }
+    x.max(96)
+}
+
+pub fn dpi_attuale() -> u32 {
+    dpi(attuale().0 as isize)
+}
+
+/// Quante volte al secondo si aggiorna lo schermo del notch.
+pub fn hertz() -> u32 {
+    let mut i = MONITORINFOEXW { monitorInfo: MONITORINFO { cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32, ..Default::default() }, ..Default::default() };
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe {
+        let nome = GetMonitorInfoW(attuale(), &mut i as *mut _ as *mut MONITORINFO).as_bool().then(|| largo(&testo(&i.szDevice)));
+        let chi = nome.as_ref().map_or(PCWSTR::null(), |n| PCWSTR(n.as_ptr()));
+        if EnumDisplaySettingsW(chi, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 60 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(id: &str, left: i32, principale: bool, h: isize) -> Schermo {
+        Schermo { id: id.into(), nome: id.into(), sorgente: id.into(), area: RECT { left, top: 0, right: left + 1920, bottom: 1080 }, principale, h }
+    }
+
+    #[test]
+    fn sceglie_lo_schermo() {
+        let mut v = vec![s("destra", 2560, false, 3), s("sinistra", -1920, false, 1), s("mio", 0, true, 2)];
+        in_ordine(&mut v);
+        assert_eq!(v.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["mio", "sinistra", "destra"]);
+        let chi = |scelta: &str, mouse| scegli(&v, scelta, mouse).unwrap().id.clone();
+        assert_eq!([chi("", 1), chi("destra", 1), chi(MOUSE, 1), chi(MOUSE, 99), chi("staccato", 1)], ["mio", "destra", "sinistra", "mio", "mio"]);
+        assert!(scegli(&[], "", 0).is_none());
+    }
+
+    #[test]
+    fn trova_gli_schermi_veri() {
+        let v = tutti();
+        println!("{v:?} {} Hz", hertz());
+        assert!(v.first().is_some_and(|s| s.principale && !s.id.is_empty() && s.area.right > s.area.left));
+        assert!((23..=1000).contains(&hertz()));
+    }
+}

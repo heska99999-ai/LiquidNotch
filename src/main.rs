@@ -31,6 +31,7 @@ mod processi;
 mod renderer;
 mod richiesta;
 mod ripiano;
+mod schermi;
 mod scorciatoia;
 mod state;
 mod t3;
@@ -47,7 +48,7 @@ use windows::Win32::Foundation::{POINT, COLORREF, HANDLE, HINSTANCE, HWND, LPARA
 use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateRoundRectRgn, EndPaint, EnumDisplaySettingsW, GetMonitorInfoW, SetWindowRgn, DEVMODEW, ENUM_CURRENT_SETTINGS, MonitorFromWindow, MONITORINFO,
+    BeginPaint, CreateRoundRectRgn, EndPaint, GetMonitorInfoW, SetWindowRgn, MonitorFromWindow, MONITORINFO,
     MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -56,7 +57,7 @@ use windows::Win32::System::Threading::{
     INFINITE, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 use windows::Win32::UI::HiDpi::{
-    GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
@@ -78,7 +79,7 @@ use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTI
 
 use animation::{HitId, MotionState, TransientHudKind};
 use lingua::tr;
-use renderer::{screen_center_x, Renderer};
+use renderer::Renderer;
 use state::{ActiveTab, AppConfig, BackendCommand, Prestazioni, SharedData, TrayMenuEvent};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -225,8 +226,17 @@ unsafe fn applica(hwnd: HWND) {
         monitors::tray_add(hwnd, WM_TRAY);
     }
     if prima.is_some() {
+        let altrove = prima.as_ref().is_some_and(|p| p.schermo != cfg.schermo);
+        if altrove || cambia(|c| (c.scala as i64) << 32 | c.scala_pillola as i64) {
+            apply_recenter_and_resize();
+        }
         if cambia(|c| c.scala as i64) {
-            apply_recenter_and_resize(GetDpiForWindow(hwnd));
+            // Il pannello da chiuso non si vede: si apre un momento per far vedere quanto è grande
+            UI.with(|c| {
+                if let Some(ui) = c.borrow_mut().as_mut() {
+                    ui.anteprima = Some(Instant::now());
+                }
+            });
         }
         if cambia(|c| c.capturable as i64) && !nascosto {
             run_deferred_window_op(hwnd, DeferredWindowOp::SetCaptureExclusion(!cfg.capturable));
@@ -318,7 +328,7 @@ pub fn trascina(cosa: Trascina, x: i32, y: i32) {
     UI.with(|cell| {
         let Ok(mut guard) = cell.try_borrow_mut() else { return };
         let Some(ui) = guard.as_mut() else { return };
-        let (mx, my) = ((x - ui.win_x) as f32 / ui.renderer.scale, (y - ui.win_y) as f32 / ui.renderer.scale);
+        let (mx, my) = ui.renderer.punto(x - ui.win_x, y - ui.win_y);
         match cosa {
             Trascina::Entra => {
                 if ui.tab != ActiveTab::File {
@@ -357,7 +367,7 @@ pub fn trascina(cosa: Trascina, x: i32, y: i32) {
 fn mouse_dip(ui: &UiState) -> (f32, f32) {
     let p = unsafe { GetMessagePos() };
     let (x, y) = ((p & 0xFFFF) as i16 as i32, (p >> 16) as i16 as i32);
-    ((x - ui.win_x) as f32 / ui.renderer.scale, (y - ui.win_y) as f32 / ui.renderer.scale)
+    ui.renderer.punto(x - ui.win_x, y - ui.win_y)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -382,6 +392,10 @@ struct UiState {
     tab: ActiveTab,
     notif_panel_open: bool,
     mixer_open: bool,
+    /// Si sta cambiando la dimensione del pannello: resta aperto un momento
+    anteprima: Option<Instant>,
+    /// Da quante occhiate il mouse sta su un altro schermo
+    altrove: u8,
     last_mouse_dip: (f32, f32),
     last_present: Instant,
     cursor_inside: bool,
@@ -644,7 +658,7 @@ impl UiState {
     }
 
     fn is_expanded(&self, pinned: bool) -> bool {
-        !self.in_gioco && (pinned || self.motion.trascina || self.expanded_hover || self.drag_mode != DragMode::None)
+        !self.in_gioco && (pinned || self.motion.trascina || self.expanded_hover || self.anteprima.is_some() || self.drag_mode != DragMode::None)
     }
 
     /// I file che corrispondono al punto premuto sul ripiano.
@@ -691,14 +705,9 @@ impl UiState {
 
     /// Sposta la finestra dei clic sulle forme di arrivo.
     fn aggiorna_area(&mut self) {
-        let a = self.renderer.area;
         let s = self.renderer.scale;
-        let q = RECT {
-            left: self.win_x + (a.left * s) as i32,
-            top: self.win_y,
-            right: self.win_x + (a.right * s).ceil() as i32,
-            bottom: self.win_y + (a.bottom * s).ceil() as i32,
-        };
+        let (sinistra, destra, fondo) = self.renderer.area_pixel();
+        let q = RECT { left: self.win_x + sinistra, top: self.win_y, right: self.win_x + destra, bottom: self.win_y + fondo };
         if q != self.area {
             self.area = q;
             let (w, h) = (q.right - q.left, q.bottom - q.top);
@@ -928,12 +937,12 @@ impl UiState {
         }
     }
 
-    fn prepare_recenter_and_resize(&mut self, dpi: u32) -> (i32, i32, i32, i32) {
-        let scala = self.data.lock().map(|g| g.config.scala).unwrap_or(100);
-        self.renderer.update_dpi(dpi_scelti(dpi, scala));
+    fn prepare_recenter_and_resize(&mut self) -> (i32, i32, i32, i32) {
+        let (pillola, pannello, schermo) = self.data.lock().map(|g| (g.config.scala_pillola, g.config.scala, g.config.schermo.clone())).unwrap_or((100, 100, String::new()));
+        let (dove, dpi) = schermi::prendi(&schermo);
+        self.renderer.misura(dpi, pillola, pannello);
         let (pw, ph) = self.renderer.phys_size();
-        self.win_x = screen_center_x(pw);
-        self.win_y = 0;
+        (self.win_x, self.win_y) = (in_mezzo(dove, pw), dove.top);
         self.send_backdrop_region();
         (self.win_x, self.win_y, pw, ph)
     }
@@ -980,16 +989,16 @@ unsafe fn run_deferred_window_op(hwnd: HWND, op: DeferredWindowOp) {
     }
 }
 
-/// La dimensione scelta nelle impostazioni si somma a quella di Windows.
-fn dpi_scelti(dpi: u32, scala: u32) -> f32 {
-    dpi.max(96) as f32 * scala as f32 / 100.0
+fn in_mezzo(schermo: RECT, larga: i32) -> i32 {
+    (schermo.left + schermo.right - larga) / 2
 }
 
-unsafe fn apply_recenter_and_resize(dpi: u32) {
+/// Rimette il notch al suo posto: è cambiato lo schermo, la risoluzione o la dimensione scelta.
+unsafe fn apply_recenter_and_resize() {
     let info = UI.with(|cell| {
         cell.try_borrow_mut().ok().and_then(|mut g| {
             g.as_mut().map(|ui| {
-                let r = ui.prepare_recenter_and_resize(dpi);
+                let r = ui.prepare_recenter_and_resize();
                 let visible = !ui.user_hidden && !ui.fullscreen_hidden;
                 let exclude = ui
                     .data
@@ -1047,11 +1056,7 @@ unsafe extern "system" fn proc_vista(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> L
 
 /// Periodo di aggiornamento del monitor, per avanzare le molle a passi regolari.
 fn aggiorna_periodo() {
-    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    let hz = unsafe {
-        if EnumDisplaySettingsW(None, ENUM_CURRENT_SETTINGS, &mut dm).as_bool() { dm.dmDisplayFrequency } else { 60 }
-    };
-    animation::imposta_periodo(1.0 / hz.clamp(30, 500) as f32);
+    animation::imposta_periodo(1.0 / schermi::hertz().clamp(30, 500) as f32);
 }
 
 /// Riassunto di ciò che si vede da fermi: se non cambia, non si ridisegna.
@@ -1856,12 +1861,11 @@ unsafe fn wnd_proc_inner(
             LRESULT(0)
         }
         WM_DISPLAYCHANGE => {
-            apply_recenter_and_resize(GetDpiForWindow(hwnd));
+            apply_recenter_and_resize();
             LRESULT(0)
         }
         WM_DPICHANGED => {
-            let new_dpi = ((wparam.0 >> 16) & 0xFFFF) as u32;
-            apply_recenter_and_resize(new_dpi);
+            apply_recenter_and_resize();
             LRESULT(0)
         }
         WM_FOTOGRAMMA => {
@@ -1933,6 +1937,7 @@ unsafe fn wnd_proc_inner(
                     let mut show_cmd: Option<(bool, bool)> = None; // (visible, exclude_from_capture)
                     let mut affinity_heal: Option<(bool, bool)> = None; // (exclude, cycle_visibility)
                     let mut need_topmost = false;
+                    let mut segui = false;
                     UI.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(ui) = guard.as_mut() {
@@ -1950,6 +1955,17 @@ unsafe fn wnd_proc_inner(
                                     .unwrap_or((true, true, false, 0));
                                 if bd_avail {
                                     ui.affinity_reset_attempts = 0;
+                                }
+                                if ui.anteprima.is_some_and(|q| q.elapsed().as_secs_f32() > 1.6) {
+                                    ui.anteprima = None;
+                                    ui.ensure_anim_timer();
+                                }
+                                // Segue il mouse, ma non se è solo di passaggio né mentre lo si usa
+                                let (segue, fissato) = ui.data.lock().map(|g| (g.config.schermo == schermi::MOUSE, g.config.pinned)).unwrap_or_default();
+                                let fuori = segue && ui.motion.expand_t.pos < 0.02 && !ui.is_expanded(fissato) && schermi::mouse_altrove();
+                                ui.altrove = if fuori { ui.altrove + 1 } else { 0 };
+                                if ui.altrove >= 3 {
+                                    (ui.altrove, segui) = (0, true);
                                 }
                                 let fs = hide_fs_cfg && is_foreground_fullscreen(hwnd) && sul_nostro_schermo();
                                 if fs != ui.in_gioco {
@@ -2065,6 +2081,9 @@ unsafe fn wnd_proc_inner(
                                 }
                             }
                         });
+                    }
+                    if segui {
+                        apply_recenter_and_resize();
                     }
                     if need_topmost {
                         for h in [vista(), hwnd] {
@@ -2216,16 +2235,16 @@ fn main() {
         )
         .expect("finestra del vetro");
         VISTA.store(vetro.0 as isize, Ordering::Relaxed);
-        aggiorna_periodo();
         avvia_metronomo(hwnd);
 
         let data = monitors::init_app_data();
-        let (scala, initial_capturable) = data.lock().map(|g| (g.config.scala, g.config.capturable)).unwrap_or((100, false));
-        let dpi = dpi_scelti(GetDpiForWindow(hwnd), scala);
-        let mut renderer = Renderer::new(dpi).expect("Failed to initialize Direct2D renderer");
+        let cfg = data.lock().map(|g| g.config.clone()).unwrap_or_default();
+        let initial_capturable = cfg.capturable;
+        let (dove, dpi) = schermi::prendi(&cfg.schermo);
+        aggiorna_periodo();
+        let mut renderer = Renderer::new(dpi, cfg.scala_pillola, cfg.scala).expect("Failed to initialize Direct2D renderer");
         let (phys_w, phys_h) = renderer.phys_size();
-        let win_x = screen_center_x(phys_w);
-        let win_y = 0;
+        let (win_x, win_y) = (in_mezzo(dove, phys_w), dove.top);
 
         let _ = SetWindowPos(vetro, HWND_TOPMOST, win_x, win_y, phys_w, phys_h, SWP_NOACTIVATE);
         renderer.collega(vetro).expect("uscita video");
@@ -2255,6 +2274,8 @@ fn main() {
                 tab: ActiveTab::default(),
                 notif_panel_open: false,
                 mixer_open: false,
+                anteprima: None,
+                altrove: 0,
                 last_mouse_dip: (0.0, 0.0),
                 last_present: Instant::now(),
                 cursor_inside: false,

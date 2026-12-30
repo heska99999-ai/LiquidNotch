@@ -1,7 +1,7 @@
 // Vetro liquido: un solo passaggio. La sagoma è un campo di distanze, quindi pillola, gocce e
 // bordo dello schermo si fondono come un liquido; il contenuto passa attraverso la stessa rifrazione.
 cbuffer K : register(b0) {
-    float4 misc;     // larghezza, altezza, scala, tempo
+    float4 misc;     // di quanto va spostata la x, -, scala, tempo
     float4 corpo;    // cx, cy, mezza larghezza, mezza altezza
     float4 forma;    // raggio, k bordo superiore, quanto il corpo sporge sopra lo schermo, intensità ombra
     float4 bolla;    // x, y, raggio, k fusione
@@ -17,6 +17,7 @@ cbuffer K : register(b0) {
     float4 pannello; // rivelazione 0..1, transizione scheda 0..1, direzione, y sotto l'intestazione
     float4 compatto; // alfa, sfocatura, scala, -
     float4 chiama;   // rgb, forza: qualcuno aspetta una risposta
+    float4 tela;     // dal disegno alle tele: per quanto moltiplicare (x, y) e quanto aggiungere
 };
 Texture2D soft0 : register(t0);
 Texture2D sharp0 : register(t1);
@@ -94,13 +95,13 @@ float3 dietro(float2 p, float nitido) {
 }
 
 float4 leggi(Texture2D t, float2 p, float raggio) {
-    float2 inv = 1.0 / misc.xy;
-    if (raggio < 0.35) return t.SampleLevel(lin, p * inv, 0);
-    float4 s = t.SampleLevel(lin, p * inv, 0) * 0.16;
+    float2 q = p * tela.xy + tela.zw;
+    if (raggio < 0.35) return t.SampleLevel(lin, q, 0);
+    float4 s = t.SampleLevel(lin, q, 0) * 0.16;
     [unroll] for (int i = 0; i < 12; i++) {
         float a = i * 2.39996;
         float r = sqrt((i + 0.7) / 12.0) * raggio;
-        s += t.SampleLevel(lin, (p + float2(cos(a), sin(a)) * r) * inv, 0) * 0.07;
+        s += t.SampleLevel(lin, q + float2(cos(a), sin(a)) * r * tela.xy, 0) * 0.07;
     }
     return s;
 }
@@ -108,7 +109,7 @@ float4 leggi(Texture2D t, float2 p, float raggio) {
 float4 sopra(float4 davanti, float4 base) { return davanti + base * (1 - davanti.a); }
 
 float4 ps(VO i) : SV_Target {
-    float2 p = i.pos.xy / misc.z;
+    float2 p = i.pos.xy / misc.z + float2(misc.x, 0);
     float bordo = 1.0 / misc.z;
 
     // Onde dei clic: spostano davvero ciò che si vede attraverso il vetro

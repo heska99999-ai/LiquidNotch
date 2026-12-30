@@ -7,19 +7,19 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use windows::core::{w, Interface, HSTRING};
-use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, FILETIME, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, D2DERR_RECREATE_TARGET, FILETIME, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, InvalidateRect, MonitorFromPoint, UpdateWindow, ValidateRect, HBRUSH, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, InvalidateRect, UpdateWindow, ValidateRect, HBRUSH, MONITORINFO,
 };
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForSystem, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -28,6 +28,7 @@ use crate::attese::{Stato, STRUMENTI};
 use crate::caratteri::{Caratteri, Lato, ICONA, SEGNO};
 use crate::lingua::{decimale, gradi, tf, tr, Lingua};
 use crate::renderer::{self, pt, r};
+use crate::schermi::{self, Schermo};
 use crate::scorciatoia;
 use crate::state::*;
 use crate::theme::*;
@@ -58,6 +59,8 @@ enum Ctrl {
     Interruttore(bool),
     Scelta(Vec<&'static str>, usize),
     Passi(String),
+    /// Una barra da trascinare: la dimensione in percentuale
+    Cursore(u32),
     Bottone(&'static str),
     /// Una sola per gruppo
     Spunta(bool),
@@ -72,6 +75,8 @@ enum Fai {
     /// Collega o stacca un agente del terminale
     Collega(u8),
     Citta,
+    /// Su quale schermo stare: il numero è la voce di `quali_schermi`
+    Schermo,
     /// Quale agente IA tenere nella pillola: 0 il più usato, poi quelli dell'elenco
     Agente(u8),
     Cartella,
@@ -148,6 +153,7 @@ struct Fatti {
     occupata: bool,
     sicuro: bool,
     batteria: bool,
+    schermi: Vec<Schermo>,
     /// Com'è adesso la pillola, per l'anteprima
     ora: String,
     voci: Vec<Vec<Pezzo>>,
@@ -226,13 +232,14 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("circle-half", tr("Vetro"), tr("Scuro si legge meglio, chiaro è più trasparente"),
                     Scelta(vec![tr("Scuro"), tr("Chiaro")], (c.glass_theme == GlassTheme::Crystal) as usize),
                     Config(|c, i| c.glass_theme = if i == 0 { GlassTheme::Smoked } else { GlassTheme::Crystal })),
-                Riga::new("resize", tr("Dimensione"), tr("Ingrandisce tutto, testi compresi"),
-                    Scelta(vec![tr("Piccola"), tr("Normale"), tr("Grande"), tr("Enorme")], SCALE.iter().position(|s| *s == c.scala).unwrap_or(9)),
-                    Config(|c, i| c.scala = SCALE[i])),
             ]),
-            g("", vec![
+            g(tr("Dimensione"), vec![
+                Riga::new("resize", tr("Pillola"), tr("Da chiuso, con avvisi e richieste"), Cursore(c.scala_pillola), Config(|c, i| c.scala_pillola = percento(i))),
+                Riga::new("app-window", tr("Pannello"), tr("Da aperto. Si apre mentre la cambi"), Cursore(c.scala), Config(|c, i| c.scala = percento(i))),
+            ]),
+            g("", schermo(f).into_iter().chain([
                 Riga::new("frame-corners", tr("Visibile negli screenshot"), tr("Se spento non compare in catture e dirette"), Interruttore(c.capturable), Config(|c, _| c.capturable = !c.capturable)),
-            ]),
+            ]).collect()),
         ],
         PRIMO_PIANO => {
             let mut v = vec![Riga::new("music-notes", tr("Mentre suona qualcosa"), tr("Il brano, oppure la pillola di sempre"),
@@ -418,7 +425,36 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
     }
 }
 
-const SCALE: [u32; 4] = [90, 100, 115, 130];
+/// La dimensione va dall'80 al 150%, di 5 in 5.
+const TACCHE: usize = 15;
+fn percento(tacca: usize) -> u32 {
+    80 + 5 * tacca.min(TACCHE - 1) as u32
+}
+fn tacca(p: u32) -> usize {
+    ((p.clamp(80, 150) - 80 + 2) / 5) as usize
+}
+
+/// I nomi da mettere nella scelta, cosa scrivere nelle impostazioni per ognuno, e quale vale adesso.
+fn quali_schermi(v: &[Schermo], ora: &str) -> (Vec<&'static str>, Vec<String>, usize) {
+    let altri = v.iter().skip(1).zip(["2", "3", "4", "5"]).map(|(s, n)| (if v.len() == 2 { tr("Secondario") } else { n }, s.id.clone()));
+    let (nomi, id): (Vec<_>, Vec<_>) = std::iter::once((tr("Principale"), String::new())).chain(altri).chain([(tr("Segue il mouse"), schermi::MOUSE.to_string())]).unzip();
+    let scelto = id.iter().position(|i| i == ora).unwrap_or(0);
+    (nomi, id, scelto)
+}
+
+/// Con uno schermo solo non c'è niente da scegliere.
+fn schermo(f: &Fatti) -> Option<Riga> {
+    if f.schermi.len() < 2 {
+        return None;
+    }
+    let (nomi, _, scelto) = quali_schermi(&f.schermi, &f.cfg.schermo);
+    let quali = if f.schermi.len() == 2 {
+        tf("Dove sta il notch. Il secondario è {}", &[&f.schermi[1].nome])
+    } else {
+        f.schermi.iter().enumerate().skip(1).map(|(i, s)| format!("{}: {}", i + 1, s.nome)).collect::<Vec<_>>().join(" · ")
+    };
+    Some(Riga::new("monitor", tr("Monitor"), quali, Ctrl::Scelta(nomi, scelto), Fai::Schermo))
+}
 
 /// La soglia successiva dell'allarme, di 5 in 5; sotto i 60 gradi si spegne.
 fn soglia(ora: i32, su: bool) -> i32 {
@@ -469,6 +505,10 @@ struct Fin {
     /// Da 0 a 1 mentre la pagina entra
     entra: f32,
     zone: Vec<(D2D_RECT_F, Zona)>,
+    /// Le barre in vista: riga, inizio e lunghezza
+    piste: Vec<(u8, f32, f32)>,
+    /// Quella che si sta trascinando
+    tira: Option<u8>,
     /// Posizione delle righe nella pagina, per portarle in vista con la tastiera
     posti: Vec<(u8, f32, f32)>,
     sopra: Option<Zona>,
@@ -511,6 +551,8 @@ impl Fin {
             sez,
             entra: 1.0,
             zone: Vec::new(),
+            piste: Vec::new(),
+            tira: None,
             posti: Vec::new(),
             sopra: None,
             premuta: None,
@@ -544,6 +586,7 @@ impl Fin {
             n.agenti = g.agenti.clone();
             n.novita = g.novita.clone();
         }
+        n.schermi = schermi::tutti();
         n.t3 = crate::t3::programma().is_some();
         n.quote = crate::agenti::locali();
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
@@ -762,6 +805,29 @@ impl Fin {
                 }
                 118.0
             }
+            Ctrl::Cursore(valore) => {
+                let z = Zona::Riga(i, tacca(*valore) as u8);
+                let h = self.insegui(Moto::Sopra(Zona::Riga(i, 0)), (self.tira == Some(i) || matches!(self.sopra, Some(Zona::Riga(j, _)) if j == i)) as u8 as f32);
+                let (w, x0) = (168.0, dx - 168.0 - 8.0);
+                let v = self.insegui(Moto::Dove(s, i), tacca(*valore) as f32 / (TACCHE - 1) as f32);
+                let x = x0 + w * v;
+                self.pieno(r(x0 - 3.0, cy - 3.0, w + 6.0, 6.0), 3.0, k(bianco(0.13)));
+                self.pieno(r(x0 - 3.0, cy - 3.0, x - x0 + 3.0, 6.0), 3.0, k(col(ACCENTO, 0.92)));
+                // Dove sta la misura normale
+                self.pieno(r(x0 + w * tacca(100) as f32 / (TACCHE - 1) as f32 - 1.0, cy + 8.0, 2.0, 4.0), 1.0, k(bianco(0.30)));
+                let m = 8.0 + 1.5 * h;
+                self.pieno(r(x - m, cy - m, 2.0 * m, 2.0 * m), m, k(bianco(0.97)));
+                self.testo(&format!("{valore}%"), r(x0 - 66.0, cy - 15.0, 50.0, 30.0), 13.5, 600, Lato::Dx, false, k(bianco(T1)));
+                if ok {
+                    let q = r(x0 - 12.0, cy - 16.0, w + 24.0, 32.0);
+                    self.zone.push((q, z));
+                    self.piste.push((i, x0, w));
+                }
+                if matches!(self.fuoco, Some(Zona::Riga(j, _)) if j == i) {
+                    self.anello(self.fuoco.unwrap(), r(x0 - 12.0, cy - 14.0, w + 24.0, 28.0), 14.0);
+                }
+                w + 74.0
+            }
             Ctrl::Bottone(nome) => {
                 let z = Zona::Riga(i, 0);
                 let h = self.sopra(z);
@@ -834,6 +900,7 @@ impl Fin {
         self.ultimo = ora;
         self.muove = false;
         self.zone.clear();
+        self.piste.clear();
         self.posti.clear();
         if !self.fatti.cfg.animazioni {
             self.entra = 1.0;
@@ -1077,6 +1144,10 @@ impl Fin {
                             crate::attese::aggiorna_percorsi(&cfg);
                         }
                     }
+                    Fai::Schermo => {
+                        let id = quali_schermi(&self.fatti.schermi, "").1.get(n as usize).cloned().unwrap_or_default();
+                        crate::cambia_config(&self.data, &self.cmd, |c| c.schermo = id);
+                    }
                     Fai::Avvio => {
                         let si = !self.fatti.cfg.autostart;
                         if let Ok(mut g) = self.data.lock() {
@@ -1156,6 +1227,7 @@ impl Fin {
                 let n = match self.riga(i)?.ctrl {
                     Ctrl::Scelta(v, s) => if avanti { (s + 1).min(v.len() - 1) } else { s.saturating_sub(1).min(v.len() - 1) },
                     Ctrl::Passi(_) => avanti as usize,
+                    Ctrl::Cursore(v) => if avanti { tacca(v) + 1 } else { tacca(v).saturating_sub(1) },
                     Ctrl::Interruttore(si) if si != avanti => 0,
                     _ => return None,
                 };
@@ -1175,6 +1247,17 @@ impl Fin {
             _ => {}
         }
         None
+    }
+
+    /// Mentre si trascina una barra: la porta sotto al mouse.
+    fn trascina(&mut self, x: f32) {
+        let Some((i, x0, w)) = self.tira.and_then(|i| self.piste.iter().find(|p| p.0 == i).copied()) else { return };
+        let n = ((x - x0) / w * (TACCHE - 1) as f32).round().clamp(0.0, (TACCHE - 1) as f32) as usize;
+        if self.riga(i).is_some_and(|r| matches!(r.ctrl, Ctrl::Cursore(v) if tacca(v) != n)) {
+            self.agisci(Zona::Riga(i, n as u8));
+            self.ultimo = Instant::now();
+            self.ridisegna();
+        }
     }
 
     fn trova(&self, x: f32, y: f32) -> Option<Zona> {
@@ -1281,11 +1364,11 @@ unsafe fn esegui(f: Fin) -> windows::core::Result<()> {
         lpszClassName: classe,
         ..Default::default()
     });
-    // Al centro dello schermo principale, mai più alta dello spazio che c'è
-    let dpi = GetDpiForSystem().max(96);
+    // Al centro dello schermo del notch, mai più alta dello spazio che c'è
+    let dpi = crate::schermi::dpi_attuale();
     let s = dpi as f32 / 96.0;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-    let _ = GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi);
+    let _ = GetMonitorInfoW(crate::schermi::attuale(), &mut mi);
     let a = mi.rcWork;
     let stile = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     let mut q = RECT { left: 0, top: 0, right: (LARGA * s) as i32, bottom: (ALTA * s) as i32 };
@@ -1415,6 +1498,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let _ = TrackMouseEvent(&mut t);
             let (x, y) = punto();
             con(|f| {
+                f.trascina(x);
                 let z = f.trova(x, y);
                 if z != f.sopra {
                     f.sopra = z;
@@ -1436,6 +1520,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             con(|f| {
                 f.premuta = f.trova(x, y);
                 f.fuoco = None;
+                f.tira = f.premuta.and_then(|z| if let Zona::Riga(i, _) = z { f.piste.iter().find(|p| p.0 == i).map(|p| p.0) } else { None });
+                f.trascina(x);
             });
             SetCapture(h);
             LRESULT(0)
@@ -1446,7 +1532,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             let fai = con(|f| {
                 let z = f.trova(x, y);
                 let p = f.premuta.take();
-                let r = if z.is_some() && z == p { f.agisci(z.unwrap()) } else { None };
+                let tirava = f.tira.take().is_some();
+                let r = if !tirava && z.is_some() && z == p { f.agisci(z.unwrap()) } else { None };
                 f.ultimo = Instant::now();
                 f.ridisegna();
                 r
@@ -1555,6 +1642,12 @@ mod tests {
                             assert_eq!(c == base, i == scelta, "{}: {}", riga.titolo, nomi[i]);
                         }
                     }
+                    Ctrl::Cursore(v) => {
+                        cambia(&mut c, tacca(v));
+                        assert_eq!(c, base);
+                        cambia(&mut c, 0);
+                        assert_ne!(c, base);
+                    }
                     Ctrl::Passi(_) => {
                         cambia(&mut c, 1);
                         assert_ne!(c, base);
@@ -1564,6 +1657,38 @@ mod tests {
             }
         }
         assert!(viste >= 30, "{viste}");
+    }
+
+    #[test]
+    fn le_dimensioni_si_trascinano() {
+        assert_eq!([percento(0), percento(4), percento(14), percento(99)], [80, 100, 150, 150]);
+        assert!((0..TACCHE).all(|i| tacca(percento(i)) == i));
+        // Arriva da una versione con altre misure: la tacca più vicina
+        assert_eq!([tacca(115), tacca(118), tacca(10)], [7, 8, 0]);
+        let mut f = fin();
+        f.vai(1);
+        f.piste = vec![(2, 100.0, 140.0), (3, 100.0, 140.0)];
+        f.tira = Some(3);
+        f.trascina(500.0);
+        f.tira = Some(2);
+        f.trascina(142.0);
+        let c = f.data.lock().unwrap().config.clone();
+        assert_eq!((c.scala_pillola, c.scala), (100, 150));
+        f.trascina(100.0);
+        assert_eq!(f.data.lock().unwrap().config.scala_pillola, 80);
+    }
+
+    #[test]
+    fn lo_schermo_si_sceglie_solo_se_ce_n_e_piu_di_uno() {
+        let veri = schermi::tutti();
+        let mut f = Fatti { schermi: veri[..1].to_vec(), ..Default::default() };
+        assert!(schermo(&f).is_none());
+        f.schermi.push(veri[0].clone());
+        f.schermi[1].id = "b".into();
+        let (nomi, id, scelto) = quali_schermi(&f.schermi, "b");
+        assert_eq!((nomi.len(), id[1].as_str(), id[2].as_str(), scelto), (3, "b", schermi::MOUSE, 1));
+        assert_eq!(quali_schermi(&f.schermi, "staccato").2, 0);
+        assert!(schermo(&f).is_some_and(|r| matches!(r.ctrl, Ctrl::Scelta(_, 0))));
     }
 
     #[test]
@@ -1588,7 +1713,7 @@ mod tests {
         assert_eq!(f.data.lock().unwrap().config.style, NotchStyle::FloatingPill);
         f.tasto(VK_TAB, true);
         f.tasto(VK_TAB, true);
-        assert_eq!(f.fuoco, Some(Zona::Riga(3, 0)), "all'indietro si riparte dal fondo");
+        assert_eq!(f.fuoco, Some(Zona::Riga(4, 0)), "all'indietro si riparte dal fondo");
         f.tasto(VK_SPACE, false);
         assert!(f.data.lock().unwrap().config.capturable);
     }
