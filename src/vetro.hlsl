@@ -36,7 +36,7 @@ VO vs(uint id : SV_VertexID) {
     return o;
 }
 
-// Minimo morbido polinomiale di Inigo Quilez, https://iquilezles.org/articles/smin
+// Minimo morbido polinomiale di Inigo Quilez, https://iquilezles.org/articles/smin/index.htm
 float smin(float a, float b, float k) {
     if (k < 0.01) return min(a, b);
     float h = max(k - abs(a - b), 0) / k;

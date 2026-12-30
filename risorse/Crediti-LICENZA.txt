@@ -13,7 +13,7 @@ Data
 - Song lyrics, only if you turn them on, from LRCLIB. https://lrclib.net
 
 Known techniques used to draw the glass
-- Polynomial smooth minimum, described by Inigo Quilez. https://iquilezles.org/articles/smin
+- Polynomial smooth minimum, described by Inigo Quilez. https://iquilezles.org/articles/smin/index.htm
 - Interleaved gradient noise, by Jorge Jimenez.
 
 Looked at for ideas, with no code taken

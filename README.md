@@ -169,7 +169,7 @@ LiquidNotch is built on other people's work. Thank you to:
 - [Lobe Icons](https://github.com/lobehub/lobe-icons), the agents' logos (MIT). Names and logos belong to their owners, who have nothing to do with this project.
 - [Open-Meteo](https://open-meteo.com), the weather data ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), with city names from [GeoNames](https://www.geonames.org). The notch rounds the numbers and draws its own icons.
 - [LRCLIB](https://lrclib.net), the lyrics.
-- [Inigo Quilez](https://iquilezles.org/articles/smin), for the smooth minimum that makes the glass melt together, and Jorge Jimenez, for the noise that keeps its gradients clean.
+- [Inigo Quilez](https://iquilezles.org/articles/smin/index.htm), for the smooth minimum that makes the glass melt together, and Jorge Jimenez, for the noise that keeps its gradients clean.
 - The authors of the Rust libraries inside the program. The full list, with every licence, is in [Librerie-LICENZA.txt](risorse/Librerie-LICENZA.txt).
 
 [Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. No code comes from them.
