@@ -146,7 +146,7 @@ impl Default for Schede {
     }
 }
 
-/// Cosa può comparire nelle bolle accanto alla pillola. Sono soprattutto per gli agenti: le notifiche normali solo se si vuole.
+/// Cosa può comparire nelle bolle accanto alla pillola.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bolla {
@@ -160,7 +160,7 @@ pub struct Bolla {
 
 impl Default for Bolla {
     fn default() -> Self {
-        Self { timer: true, notifiche: false, t3: true, finiti: true, ripiano: true }
+        Self { timer: true, notifiche: true, t3: true, finiti: true, ripiano: true }
     }
 }
 

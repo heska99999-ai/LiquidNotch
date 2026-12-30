@@ -1822,12 +1822,10 @@ mod tests {
         d.t3 = vec![lavoro_di("a", false)];
         d.finite = vec![crate::t3::Finita { lavoro: lavoro_di("b", false), fine: 9, errore: false }];
         assert_eq!(satelliti(&d, 4), [t3("b"), t3("a")]);
-        // Le notifiche normali solo se si vuole, e mai quelle di T3 Code: i suoi agenti hanno già la loro bolla
+        // Le notifiche stanno insieme in una sola. Quelle di T3 Code no: i suoi agenti hanno già la loro bolla
         d.notifications.items = vec![crate::t3::elenco(&d).remove(0)];
         d.notifications.items[0].read = false;
         d.notifications.items[0].app_id = "posta".into();
-        assert_eq!(satelliti(&d, 4).len(), 2);
-        d.config.bolla.notifiche = true;
         assert_eq!(satelliti(&d, 4), [Satellite::Notifiche, t3("b"), t3("a")]);
         d.notifications.items[0].app_id = T3.into();
         assert_eq!(satelliti(&d, 4).len(), 2);
