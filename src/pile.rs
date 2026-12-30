@@ -129,7 +129,7 @@ impl Pile {
                 Some(k) => k,
                 None => {
                     // All'apertura entrano in cascata; una nuova scende dall'alto
-                    let eta = if prima_volta { -0.045 * nate as f32 } else { 0.0 };
+                    let eta = if prima_volta { -0.045 * nate.min(8) as f32 } else { 0.0 };
                     nate += p.intera as usize;
                     self.schede.push(Scheda {
                         n: n.clone(), y: molla(if prima_volta { p.y } else { p.y - 26.0 }), intera: quota(p.intera as u8 as f32), vis: quota(0.0), x: quota(0.0),

@@ -24,10 +24,11 @@ use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificL
 use crate::lingua::tr;
 use crate::state::{NotificationItem, SharedData};
 
-const MAX_ITEMS: usize = 15;
+/// Sono raggruppate per app: di più non si leggerebbero.
+const MAX_ITEMS: usize = 50;
 const QUERY: &str = "select n.Id, n.ArrivalTime, ifnull(h.PrimaryId,''), cast(n.Payload as text) \
     from Notification n left join NotificationHandler h on h.RecordId = n.HandlerId \
-    where n.Type = 'toast' order by n.ArrivalTime desc limit 40";
+    where n.Type = 'toast' order by n.ArrivalTime desc limit 50";
 
 #[derive(Clone, Copy, Debug)]
 pub enum NotifCommand {
