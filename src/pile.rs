@@ -210,16 +210,28 @@ impl Pile {
         (self.alta - VISTA).max(0.0)
     }
 
+    /// La scheda, e se è una pila chiusa anche quelle che ha sotto: si muovono tutte insieme.
+    fn insieme(&mut self, id: u64) -> impl Iterator<Item = &mut Scheda> {
+        let app = self.pila(id);
+        self.schede.iter_mut().filter(move |s| !s.via && (s.n.id == id || app.as_ref() == Some(&s.n.app_id)))
+    }
+
+    /// Quanto è lontana dal suo posto quella più spostata.
+    pub fn spostata(&self) -> f32 {
+        self.schede.iter().map(|s| s.x.pos.abs()).fold(0.0, f32::max)
+    }
+
     /// Il mouse la sta tirando di lato. Quelle che non si possono togliere fanno resistenza.
     pub fn tira(&mut self, id: u64, dx: f32) {
-        if let Some(s) = self.schede.iter_mut().find(|s| s.n.id == id && !s.via) {
-            s.x.snap(if crate::t3::e_riga(id) { dx.signum() * tende(dx.abs(), 26.0) } else { dx });
+        let dx = if crate::t3::e_riga(id) { dx.signum() * tende(dx.abs(), 26.0) } else { dx };
+        for s in self.insieme(id) {
+            s.x.snap(dx);
         }
     }
 
     /// Lasciata: vola via da quella parte, oppure torna al suo posto con un rimbalzo.
     pub fn lascia(&mut self, id: u64, via: Option<f32>) {
-        for s in self.schede.iter_mut().filter(|s| s.n.id == id && !s.via) {
+        for s in self.insieme(id) {
             s.x.regola(if via.is_some() { 0.34 } else { 0.38 }, if via.is_some() { 1.0 } else { 0.68 });
             s.x.set_target(via.map_or(0.0, |v| v.signum() * 300.0));
         }
@@ -334,6 +346,13 @@ mod tests {
         assert!(x(&p).unwrap() < -100.0);
         gira(&mut p, &resta);
         assert_eq!(p.schede.len(), 1);
+        // Una pila chiusa si muove tutta, le altre app no
+        let d = dati(&[(9, "a"), (8, "a"), (7, "b")]);
+        let mut p = Pile::default();
+        gira(&mut p, &d);
+        p.tira(9, 50.0);
+        let x = |i: u64| p.schede.iter().find(|s| s.n.id == i).unwrap().x.pos;
+        assert_eq!((x(9), x(8), x(7), p.spostata()), (50.0, 50.0, 0.0, 50.0));
     }
 
     #[test]

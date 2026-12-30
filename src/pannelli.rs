@@ -2025,7 +2025,9 @@ impl Renderer {
             if intera < 0.98 {
                 // Nella pila si vede solo il bordo che sporge
                 let rientro = 11.0 * s.fondo.pos.max(0.0);
-                self.alfa = a * (1.0 - intera);
+                let sx = sx + s.x.pos;
+                let dx = dx + s.x.pos;
+                self.alfa = a * (1.0 - intera) * (1.0 - ((s.x.pos.abs() - 110.0) / 220.0).clamp(0.0, 0.85));
                 unsafe {
                     self.rt.PushAxisAlignedClip(&r(sx, ry + ALTA - SPORGE + 0.5, dx - sx, SPORGE + 4.0), piano);
                     let q = r(sx + rientro, ry, dx - sx - 2.0 * rientro, ALTA);
@@ -2138,7 +2140,9 @@ impl Renderer {
         if max > 1.0 {
             let h = VISTA * VISTA / (VISTA + max);
             let f = (scorso / max).clamp(0.0, 1.0);
-            self.pieno(r(dx + 7.0, vy + (VISTA - h) * f, 3.0, h), 1.5, bianco(0.30));
+            // Mentre si tira una scheda si fa da parte
+            let c = 1.0 - (m.pile.spostata() / 14.0).min(1.0);
+            self.pieno(r(dx + 7.0, vy + (VISTA - h) * f, 3.0, h), 1.5, bianco(0.30 * c));
         }
     }
 }
