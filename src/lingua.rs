@@ -22,10 +22,19 @@ pub fn imposta(l: Lingua) {
         Lingua::English => false,
         Lingua::Italiano => true,
     };
+    #[cfg(test)]
+    MIA.set(it);
     ITALIANO.store(it, Ordering::Relaxed);
 }
 
+// Le prove girano insieme: ognuna ha la sua lingua, qualunque sia quella del PC.
+#[cfg(test)]
+thread_local!(static MIA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
 pub fn italiano() -> bool {
+    #[cfg(test)]
+    return MIA.get();
+    #[cfg(not(test))]
     ITALIANO.load(Ordering::Relaxed)
 }
 

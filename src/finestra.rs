@@ -1909,6 +1909,8 @@ mod tests {
     fn si_cerca_scrivendo() {
         let _g = crate::lingua::prova(Lingua::Italiano);
         let mut f = fin();
+        // Ogni scelta rimette la lingua delle impostazioni: in automatico sarebbe quella del PC
+        f.data.lock().unwrap().config.lingua = Lingua::Italiano;
         let titoli = |f: &Fin| f.pagina_ora().into_iter().flat_map(|g| g.righe).map(|r| r.titolo.into_owned()).collect::<Vec<_>>();
         "LUMINOSITA".chars().for_each(|c| f.scrive(c));
         assert_eq!((titoli(&f), f.fuoco), (vec!["Seconda barra del Centro".to_string()], Some(Zona::Cerca)), "senza accento e in maiuscolo");
