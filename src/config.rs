@@ -28,9 +28,21 @@ pub fn primo_avvio() -> bool {
 
 pub fn load_config() -> AppConfig {
     let mut cfg = config_path().map(|p| leggi_config(&p)).unwrap_or_default();
+    // Chi parte da zero trova quello che ha già scelto in Windows; dopo decide l'interruttore del notch
+    if primo_avvio() {
+        cfg.animazioni = animazioni_di_windows();
+    }
     cfg.sistema_valori();
     cfg.autostart = is_autostart_enabled();
     cfg
+}
+
+/// Impostazioni di Windows, Accessibilità, Effetti visivi, Effetti di animazione.
+fn animazioni_di_windows() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut si = windows::Win32::Foundation::BOOL(1);
+    let letto = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut si as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    letto.is_err() || si.as_bool()
 }
 
 /// Le scelte dell'utente non si perdono mai per un aggiornamento: di un file che non torna si salva tutto il salvabile,

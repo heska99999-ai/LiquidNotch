@@ -673,8 +673,9 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("appunti_vuoti", true, ActiveTab::Appunti, None), ("appunti", true, ActiveTab::Appunti, Some(HitId::Rit1)), ("copiato", true, ActiveTab::Appunti, None), ("agenti", true, ActiveTab::Agenti, None), ("agenti_molti", true, ActiveTab::Agenti, None),
         ("notifiche", true, ActiveTab::ControlCenter, None),
         ("gruppi", true, ActiveTab::ControlCenter, None), ("gruppo_aperto", true, ActiveTab::ControlCenter, None), ("scarta", true, ActiveTab::ControlCenter, None), ("vuote", true, ActiveTab::ControlCenter, None),
-        ("tira_poco", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_via", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_sinistra", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_barra", true, ActiveTab::ControlCenter, Some(HitId::CcVolSlider)),
+        ("tira_x", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_poco", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_via", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_sinistra", true, ActiveTab::ControlCenter, Some(HitId::NotifCard1)), ("tira_barra", true, ActiveTab::ControlCenter, Some(HitId::CcVolSlider)),
         ("tira_anello", true, ActiveTab::Timer, Some(HitId::TimerAnello)), ("tira_scossa", true, ActiveTab::Timer, None),
+        ("cifre_casa", true, ActiveTab::Casa, None), ("cifre_timer", true, ActiveTab::Timer, None),
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
@@ -846,7 +847,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 }
                 notif = nome == "bolle_elenco";
             }
-            "tira_poco" | "tira_via" | "tira_sinistra" => {
+            "tira_x" | "tira_poco" | "tira_via" | "tira_sinistra" => {
                 notif = true;
                 let app = [("com.squirrel.Discord.Discord", "Discord"), ("MSEdge", "Edge"), ("5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "WhatsApp")];
                 d.notifications.items = (0..3u64).map(|i| NotificationItem {
@@ -854,6 +855,11 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                     body: ["Are we still on for tonight at 8?", "Your parcel arrives tomorrow", "Sent you the photos"][i as usize].into(), time_hhmm: "21:47".into(), arrival_unix: 0, read: true, attiva: String::new(), protocollo: false,
                 }).collect();
             }
+            "cifre_casa" => {
+                d.config.in_vista = vec![crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Meteo, crate::voci::Voce::Agente];
+                (d.cpu_temp, d.weather.temp_c) = (Some(99), 9);
+            }
+            "cifre_timer" => (d.timer.total_secs, d.timer.remaining_secs, d.timer.running) = (3600, 3600, true),
             "tira_barra" => (d.audio.volume, d.audio.muted) = (1.0, false),
             "tira_anello" => d.timer = crate::state::TimerState::default(),
             "tira_scossa" => m.scrive = Some(crate::animation::Scrive { testo: "pizza".into(), no: true }),
@@ -870,7 +876,12 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         }
         for f in 0..220 {
             m.sync_targets(aperto, tab, notif, false, false, false, false, &d, None, None, None, None);
+            if nome.starts_with("cifre") && f == 100 {
+                (d.gpu.temp_c, d.cpu_temp, d.weather.temp_c) = (d.gpu.temp_c - 3, Some(100), 12);
+                (d.timer.total_secs, d.timer.remaining_secs) = (3600, 3599);
+            }
             match nome {
+                "tira_x" => m.sopra = Some(51),
                 "tira_poco" => m.pile.tira(51, 48.0),
                 "tira_via" => m.pile.tira(51, 120.0),
                 "tira_sinistra" => m.pile.tira(51, -120.0),
@@ -884,6 +895,9 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
             // Anche a metà strada: apertura, espansione e scarto
+            if nome.starts_with("cifre") && [106, 112, 120].contains(&f) {
+                scatta_in(&r, sfondo, &format!("{out}/{nome}_{f}.png"));
+            }
             if matches!(nome, "bolle_tante" | "gruppi" | "gruppo_aperto" | "scarta" | "ev_aspetta_voci" | "ev_aspetta_via") && [8, 16, 26, 40].contains(&f) {
                 scatta_in(&r, sfondo, &format!("{out}/{nome}_{f:02}.png"));
             }

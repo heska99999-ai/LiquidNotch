@@ -179,7 +179,7 @@ LiquidNotch is built on other people's work. Thank you to:
 - [Inigo Quilez](https://iquilezles.org/articles/smin/index.htm), for the smooth minimum that makes the glass melt together, and Jorge Jimenez, for the noise that keeps its gradients clean.
 - The authors of the Rust libraries inside the program. The full list, with every licence, is in [Librerie-LICENZA.txt](risorse/Librerie-LICENZA.txt).
 
-[Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. So were [Bencho](https://bencho.dev) by Lorenzo Cabra (rows you swipe away, a timer you turn, sliders that stretch), [affectUI](https://affectui.com) (how long an agent has been waiting) and [transitions.dev](https://transitions.dev) by Jakub Antalik (how motion should start and stop). No code comes from any of them.
+[Boring Notch](https://github.com/TheBoredTeam/boring.notch) for Mac and [Dynamic Island for Windows](https://github.com/Fuwni/dynamic-island-windows) were good places to look for ideas. So were [Bencho](https://bencho.dev) by Lorenzo Cabra (rows you swipe away, a timer you turn, sliders that stretch), [NumberFlow](https://number-flow.barvian.me) by Maxwell Barvian (which way digits roll), [affectUI](https://affectui.com) (how long an agent has been waiting) and [transitions.dev](https://transitions.dev) by Jakub Antalik (how motion should start and stop). No code comes from any of them.
 
 The same credits are in the app, under *Settings → About → Credits and licenses*, and in the `Licenses` folder of the download.
 

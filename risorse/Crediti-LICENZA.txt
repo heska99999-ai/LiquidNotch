@@ -22,5 +22,6 @@ Looked at for ideas, with no code taken
 - Bencho by Lorenzo Cabra, https://bencho.dev
 - affectUI, https://affectui.com
 - transitions.dev by Jakub Antalik, https://transitions.dev
+- NumberFlow by Maxwell Barvian, https://number-flow.barvian.me
 
 The full licences follow, or are in the files next to this one.

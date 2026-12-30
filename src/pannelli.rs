@@ -150,31 +150,44 @@ impl Renderer {
         self.filo_di_luce(q, raggio, 0.62 + 0.38 * luce);
     }
 
-    /// Cifre che scorrono: si muove solo quella che cambia.
+    /// Larghezza di ogni posto mentre le cifre scorrono: quello che nasce si apre, quello che sparisce si chiude.
+    fn larghi_rullo(&self, t: &Rullo, corpo: f32, peso: i32) -> Vec<f32> {
+        let p = t.t.pos.clamp(0.0, 1.0);
+        let w = |k: Option<char>| k.map_or(0.0, |k| self.car.larghezza(k.encode_utf8(&mut [0; 4]), corpo, peso));
+        t.coppie().into_iter().map(|(a, b)| w(a) * (1.0 - p) + w(b) * p).collect()
+    }
+
+    pub(crate) fn largo_rullo(&self, t: &Rullo, corpo: f32, peso: i32) -> f32 {
+        if t.t.pos > 0.998 { self.car.larghezza(&t.ora, corpo, peso) } else { self.larghi_rullo(t, corpo, peso).iter().sum() }
+    }
+
+    /// Cifre che scorrono: si muove solo quella che cambia, in su se il numero cresce e in giù se cala.
     #[allow(clippy::too_many_arguments)]
-    fn rullo(&self, t: &Rullo, q: D2D_RECT_F, corpo: f32, peso: i32, lato: Lato, c: D2D1_COLOR_F) {
+    pub(crate) fn rullo(&self, t: &Rullo, q: D2D_RECT_F, corpo: f32, peso: i32, lato: Lato, c: D2D1_COLOR_F) {
         let p = t.t.pos;
-        if p > 0.998 || t.prima.len() != t.ora.len() {
+        if p > 0.998 {
             self.testo(&t.ora, q, corpo, peso, lato, c);
             return;
         }
-        let larghi: Vec<f32> = t.ora.chars().map(|k| self.car.larghezza(&k.to_string(), corpo, peso)).collect();
+        let larghi = self.larghi_rullo(t, corpo, peso);
         let tot: f32 = larghi.iter().sum();
         let mut x = match lato {
             Sx => q.left,
             Centro => (q.left + q.right - tot) * 0.5,
             Dx => q.right - tot,
         };
-        let passo = corpo * 0.95;
-        for ((a, b), w) in t.prima.chars().zip(t.ora.chars()).zip(larghi) {
-            let riq = |dy: f32| D2D_RECT_F { left: x - 6.0, top: q.top + dy, right: x + w + 6.0, bottom: q.bottom + dy };
+        // Quelle grandi fanno meno strada, se no passano sopra alle scritte vicine
+        let passo = (corpo * 0.95).min(13.0) * if t.giu { -1.0 } else { 1.0 };
+        for ((a, b), w) in t.coppie().into_iter().zip(larghi) {
+            let scrivi = |k: Option<char>, dy: f32, alfa: f32| if let Some(k) = k {
+                let riq = D2D_RECT_F { left: x - 6.0, top: q.top + dy, right: x + w + 6.0, bottom: q.bottom + dy };
+                self.testo(k.encode_utf8(&mut [0; 4]), riq, corpo, peso, Centro, D2D1_COLOR_F { a: c.a * alfa.clamp(0.0, 1.0), ..c });
+            };
             if a == b {
-                self.testo(&b.to_string(), riq(0.0), corpo, peso, Centro, c);
+                scrivi(b, 0.0, 1.0);
             } else {
-                let q1 = D2D1_COLOR_F { a: c.a * (1.0 - p * 1.8).clamp(0.0, 1.0), ..c };
-                let q2 = D2D1_COLOR_F { a: c.a * (p * 1.6 - 0.3).clamp(0.0, 1.0), ..c };
-                self.testo(&a.to_string(), riq(-passo * p), corpo, peso, Centro, q1);
-                self.testo(&b.to_string(), riq(passo * (1.0 - p)), corpo, peso, Centro, q2);
+                scrivi(a, -passo * p, 1.0 - p * 2.1);
+                scrivi(b, passo * (1.0 - p), p * 1.7 - 0.5);
             }
             x += w;
         }

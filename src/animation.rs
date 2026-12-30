@@ -414,24 +414,47 @@ impl Spring {
 pub struct Rullo {
     pub prima: String,
     pub ora: String,
+    /// Il numero scende: le cifre nuove arrivano dall'alto
+    pub giu: bool,
     pub t: Spring,
 }
 
-impl Rullo {
-    fn nuovo() -> Self {
-        Self { prima: String::new(), ora: String::new(), t: Spring::molla(1.0, 0.42, 0.78).fine() }
+impl Default for Rullo {
+    fn default() -> Self {
+        Self { prima: String::new(), ora: String::new(), giu: false, t: Spring::molla(1.0, 0.42, 0.78).fine() }
     }
+}
 
+/// Quanto vale un numero scritto: "-5°", "9,8", "1:04:59".
+fn vale(s: &str) -> f32 {
+    let n: String = s.chars().filter_map(|c| match c { '−' | '-' => Some('-'), ',' | '.' => Some('.'), '0'..='9' => Some(c), _ => None }).collect();
+    n.parse().unwrap_or(0.0)
+}
+
+impl Rullo {
     fn imposta(&mut self, s: &str) {
         if s != self.ora {
+            self.giu = vale(s) < vale(&self.ora);
             self.prima = std::mem::replace(&mut self.ora, s.to_string());
-            if self.prima.len() == self.ora.len() {
-                self.t.snap(0.0);
-                self.t.set_target(1.0);
-            } else {
-                self.t.snap(1.0);
-            }
+            self.t.snap(if self.prima.is_empty() { 1.0 } else { 0.0 });
+            self.t.set_target(1.0);
         }
+    }
+
+    /// Senza scorrere: prima non si vedeva.
+    fn ferma(&mut self, s: &str) {
+        self.t.snap(1.0);
+        if s != self.ora {
+            self.ora = s.to_string();
+        }
+    }
+
+    /// Cosa c'era e cosa c'è in ogni posto, partendo da destra: le unità stanno sopra alle unità.
+    pub fn coppie(&self) -> Vec<(Option<char>, Option<char>)> {
+        let (a, b): (Vec<char>, Vec<char>) = (self.prima.chars().collect(), self.ora.chars().collect());
+        let n = a.len().max(b.len());
+        let k = |v: &[char], i: usize| (i + v.len()).checked_sub(n).map(|j| v[j]);
+        (0..n).map(|i| (k(&a, i), k(&b, i))).collect()
     }
 }
 
@@ -529,6 +552,9 @@ pub struct MotionState {
     pub lean: Spring,
     pub orologio: Rullo,
     pub conto: Rullo,
+    /// I numeri grandi della prima pagina
+    pub carte: [Rullo; crate::voci::MASSIME],
+    carte_viste: bool,
     /// 0 = play, 1 = pausa
     pub play: Spring,
     pub mic_on: Spring,
@@ -659,8 +685,10 @@ impl MotionState {
             finito: None,
             rivela: Spring::molla(0.0, 0.5, 1.0).fine(),
             lean: Spring::molla(0.0, 0.5, 0.7),
-            orologio: Rullo::nuovo(),
-            conto: Rullo::nuovo(),
+            orologio: Rullo::default(),
+            conto: Rullo::default(),
+            carte: Default::default(),
+            carte_viste: false,
             play: Spring::molla(0.0, 0.32, 0.72).fine(),
             mic_on: Spring::molla(1.0, 0.3, 0.9).fine(),
             interruttori: [Spring::molla(0.0, 0.32, 0.78).fine(); INTERRUTTORI],
@@ -1194,6 +1222,15 @@ impl MotionState {
         self.rivela.set_target(if expanded { 1.0 } else { 0.0 });
 
         self.orologio.imposta(&data.clock_hhmm);
+        // Il tempo va solo avanti, anche a mezzanotte
+        self.orologio.giu = false;
+        let viste = expanded && tab == ActiveTab::Casa && !notif_panel_open;
+        if viste {
+            for (c, v) in self.carte.iter_mut().zip(crate::casa::valori(data)) {
+                if self.carte_viste { c.imposta(&v) } else { c.ferma(&v) }
+            }
+        }
+        self.carte_viste = viste;
         self.ruota.set_target(posto_durata(data.timer.total_secs) as f32);
         let r = data.timer.remaining_secs;
         self.conto.imposta(&crate::monitors::timer::orologio(r));
@@ -1481,7 +1518,7 @@ impl MotionState {
         ] {
             m.step(dt);
         }
-        for m in &mut self.tiro {
+        for m in self.tiro.iter_mut().chain(self.carte.iter_mut().map(|c| &mut c.t)) {
             m.step(dt);
         }
         self.scossa = if FERME.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { (self.scossa + dt).min(1.0) };
@@ -1608,6 +1645,7 @@ impl MotionState {
             .iter()
             .any(|m| !m.is_at_rest())
             || self.interruttori.iter().chain(&self.spie).any(|m| !m.is_at_rest())
+            || self.carte_viste && self.carte.iter().any(|c| !c.t.is_at_rest())
             || !self.rip_scroll.is_at_rest()
             || self.trascina
             || self.bolle.iter().any(|b| !b.t.is_at_rest() || !b.posto.is_at_rest())
@@ -1824,6 +1862,23 @@ mod tests {
         assert!(max_pos > 553.0);
         assert!(s.is_at_rest());
         assert!((s.pos - 552.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn i_numeri_scorrono_dalla_parte_giusta() {
+        let mut r = Rullo::default();
+        let mut va = |s: &str| {
+            r.imposta(s);
+            (r.giu, r.t.pos, r.coppie())
+        };
+        assert_eq!(va("9°").1, 1.0, "la prima volta compare e basta");
+        let (giu, t, c) = va("10°");
+        assert!(!giu && t == 0.0);
+        assert_eq!(c, [(None, Some('1')), (Some('9'), Some('0')), (Some('°'), Some('°'))]);
+        let (giu, _, c) = va("9°");
+        assert!(giu && c[0] == (Some('1'), None));
+        assert!(va("-2°").0 && va("-5°").0 && !va("1°").0);
+        assert!(!va("9,8").0 && !va("10").0 && !va("1:00:00").0 && va("59:59").0);
     }
 
     #[test]

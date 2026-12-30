@@ -2,7 +2,7 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 
 use crate::agenti::{parola, Quota};
-use crate::animation::{HitId, MotionState};
+use crate::animation::{HitId, MotionState, Rullo};
 use crate::caratteri::Lato::*;
 use crate::lingua::{decimale, gradi, tf, tr};
 use crate::pannelli::{cascata, gradi_cpu, gradi_gpu, meteo, M, S, T1, T2, T3};
@@ -72,6 +72,11 @@ fn porta_di(v: Voce, d: &AppData) -> Option<ActiveTab> {
 
 pub fn porta(d: &AppData, i: usize) -> Option<ActiveTab> {
     scelte(d).get(i).and_then(|v| porta_di(*v, d))
+}
+
+/// I numeri in grande, uno per casella.
+pub fn valori(d: &AppData) -> impl Iterator<Item = String> + '_ {
+    scelte(d).into_iter().map(|v| carta(v, d).valore)
 }
 
 /// Quella casella è il meteo: porta alle previsioni.
@@ -192,7 +197,7 @@ impl Renderer {
             let c = carta(*x, d);
             let id = if c.citta { HitId::Citta } else { CASELLE[i] };
             let si_apre = c.citta || porta_di(*x, d).is_some();
-            self.carta(q, &c, if si_apre { m.hover[id as usize] } else { 0.0 }, t, !brano);
+            self.carta(q, &c, &m.carte[i], if si_apre { m.hover[id as usize] } else { 0.0 }, t, !brano);
             if si_apre {
                 self.zona(ok, q, id);
             }
@@ -205,7 +210,7 @@ impl Renderer {
         self.alfa = base;
     }
 
-    fn carta(&self, q: D2D_RECT_F, c: &Carta, luce: f32, t: f32, alta: bool) {
+    fn carta(&self, q: D2D_RECT_F, c: &Carta, num: &Rullo, luce: f32, t: f32, alta: bool) {
         self.tessera(q, 20.0, luce);
         let (x, fine) = (q.left + 14.0, q.right - 14.0);
         let testo_x = if c.icona.is_empty() { x } else { x + 22.0 };
@@ -221,14 +226,14 @@ impl Renderer {
             return self.carta_insieme(q, c, t, alta);
         }
         if let Some(a) = c.anelli {
-            return self.carta_anelli(q, c, a, t, alta);
+            return self.carta_anelli(q, c, num, a, t, alta);
         }
 
         let (corpo, su, giu) = if alta { (36.0, 59.0, 80.0) } else { (26.0, 48.0, 63.0) };
         let cy = q.top + su;
-        self.testo(&c.valore, D2D_RECT_F { left: x - 1.0, top: cy - 24.0, right: q.right, bottom: cy + 24.0 }, corpo, S, Sx, col(c.tinta, T1));
+        self.rullo(num, D2D_RECT_F { left: x - 1.0, top: cy - 24.0, right: q.right, bottom: cy + 24.0 }, corpo, S, Sx, col(c.tinta, T1));
         if !c.unita.is_empty() {
-            let ux = x + self.car.larghezza(&c.valore, corpo, S) + 4.0;
+            let ux = x + self.largo_rullo(num, corpo, S) + 4.0;
             let giro = corpo * 0.18;
             self.testo(c.unita, D2D_RECT_F { left: ux, top: cy - 12.0 + giro, right: q.right, bottom: cy + 12.0 + giro }, corpo * 0.42, S, Sx, bianco(T2));
         }
@@ -300,7 +305,7 @@ impl Renderer {
     }
 
     /// L'agente IA: fuori la sessione, dentro la settimana, come nella pillola.
-    fn carta_anelli(&self, q: D2D_RECT_F, c: &Carta, (sessione, settimana): (Quota, Option<Quota>), t: f32, alta: bool) {
+    fn carta_anelli(&self, q: D2D_RECT_F, c: &Carta, num: &Rullo, (sessione, settimana): (Quota, Option<Quota>), t: f32, alta: bool) {
         let w = q.right - q.left;
         let stretta = w < 150.0;
         let lato = if alta { 84.0 } else if stretta { 48.0 } else { 54.0 };
@@ -317,9 +322,9 @@ impl Renderer {
             let x = cx + lato * 0.5 + if stretta { 6.0 } else { 12.0 };
             let corpo = if alta { 32.0 } else if stretta { 17.0 } else { 20.0 };
             let mezzo = if stretta { cy } else { cy - 8.0 };
-            self.testo(&c.valore, D2D_RECT_F { left: x, top: mezzo - 20.0, right: q.right, bottom: mezzo + 20.0 }, corpo, S, Sx, bianco(T1));
+            self.rullo(num, D2D_RECT_F { left: x, top: mezzo - 20.0, right: q.right, bottom: mezzo + 20.0 }, corpo, S, Sx, bianco(T1));
             if !stretta {
-                let (ux, giro) = (x + self.car.larghezza(&c.valore, corpo, S) + 5.0, corpo * 0.16);
+                let (ux, giro) = (x + self.largo_rullo(num, corpo, S) + 5.0, corpo * 0.16);
                 self.testo(c.unita, D2D_RECT_F { left: ux, top: mezzo - 12.0 + giro, right: q.right - 6.0, bottom: mezzo + 12.0 + giro }, 12.0, S, Sx, bianco(T2));
             }
             if mezzo < cy {
@@ -331,9 +336,9 @@ impl Renderer {
                 self.testo(sotto, D2D_RECT_F { left: x, top: giu, right: q.right - 8.0, bottom: giu + 18.0 }, 11.5, M, Sx, bianco(T2));
             }
         } else {
-            let (wv, wu) = (self.car.larghezza(&c.valore, 17.0, S), self.car.larghezza(c.unita, 11.0, S));
+            let (wv, wu) = (self.largo_rullo(num, 17.0, S), self.car.larghezza(c.unita, 11.0, S));
             let x = cx - (wv + 4.0 + wu) * 0.5;
-            self.testo(&c.valore, r(x, q.top + 122.0, wv + 4.0, 22.0), 17.0, S, Sx, bianco(T1));
+            self.rullo(num, r(x, q.top + 122.0, wv + 4.0, 22.0), 17.0, S, Sx, bianco(T1));
             self.testo(c.unita, r(x + wv + 4.0, q.top + 124.0, wu + 6.0, 20.0), 11.0, S, Sx, bianco(T2));
             self.testo(if c.coda.is_empty() { &c.sotto } else { &c.coda }, r(q.left + 4.0, q.top + 142.0, w - 8.0, 16.0), 11.0, M, Centro, bianco(T2));
         }
