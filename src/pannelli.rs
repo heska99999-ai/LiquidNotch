@@ -780,7 +780,7 @@ impl Renderer {
             (HitId::TabTimer, "Timer", "timer"),
             (HitId::TabFile, tr("Ripiano"), "tray"),
             (HitId::TabAppunti, tr("Appunti"), "clipboard-text"),
-            (HitId::TabAgenti, tr("Agenti IA"), "robot"),
+            (HitId::TabAgenti, tr("Agenti"), "robot"),
         ];
         const ULTIMA: usize = 7;
         let pos = m.tab_x.pos;
@@ -800,7 +800,10 @@ impl Renderer {
         };
         let larghi: Vec<f32> = (0..voci.len()).map(|i| chiusa * if in_vista[i] { 1.0 } else { peso(i) } + nome_w(self, i) * peso(i)).collect();
         let tot: f32 = larghi.iter().sum();
-        let x0 = cx - if quante >= 7 { 10.0 } else { 17.0 } - tot * 0.5;
+        // Prima delle schede c'è la campanella: insieme stanno in mezzo fra la data e le temperature
+        const CAMPANA: f32 = 36.0;
+        let x0 = cx + 2.5 - tot * 0.5 + CAMPANA * 0.5;
+        let camp = x0 - 3.0 - 6.0 - 15.0;
         self.pieno(r(x0 - 3.0, cy - 15.0, tot + 6.0, 30.0), 15.0, bianco(0.07));
         // L'indicatore interpola fra le due schede vicine e si stira con la velocità
         let i0 = pos.floor().clamp(0.0, ULTIMA as f32) as usize;
@@ -830,16 +833,15 @@ impl Renderer {
             x += larghi[i];
         }
 
-        // Campanella, ingranaggio e puntina
+        // Ingranaggio e puntina
         let punta = dx - 9.0;
         let ingr = punta - 30.0;
-        let camp = ingr - 30.0;
-        let x = camp - 21.0 - self.car.larghezza("GPU", 8.4, S) - 3.4 - self.car.larghezza("88°", 12.0, S);
+        let x = ingr - 21.0 - self.car.larghezza("GPU", 8.4, S) - 3.4 - self.car.larghezza("88°", 12.0, S);
         self.calore(x, cy - 7.2, 12.0, "GPU", gradi_gpu(d));
         self.calore(x, cy + 7.2, 12.0, "CPU", gradi_cpu(d));
-        for (x, id, attivo) in [(camp, HitId::NotifBellToggle, nf), (ingr, HitId::Ingranaggio, 0.0), (punta, HitId::PinToggle, 0.0)] {
+        for (x, id) in [(ingr, HitId::Ingranaggio), (punta, HitId::PinToggle)] {
             let hov = m.hover[id as usize];
-            self.cerchio(x, cy, 14.0, bianco(0.17 * attivo + 0.10 * hov * (1.0 - attivo)));
+            self.cerchio(x, cy, 14.0, bianco(0.10 * hov));
             self.zona(true, r(x - 15.0, cy - 16.0, 30.0, 32.0), id);
         }
         let hi = m.hover[HitId::Ingranaggio as usize];
@@ -847,15 +849,25 @@ impl Renderer {
         if d.novita.uscita.is_some() {
             self.cerchio(ingr + 7.0, cy - 7.0, 3.6, col(ACCENTO, 1.0));
         }
-        let hb = m.hover[HitId::NotifBellToggle as usize];
-        let ang = m.bell_swing_angle() ;
-        self.attorno(camp, cy - 6.0, 1.0 + 0.06 * hb, ang, || {
-            self.icona(if d.silenzio { "bell-slash+" } else if nf > 0.5 { "bell+" } else { "bell" }, camp, cy, 16.0, bianco(0.72 + 0.25 * hb.max(nf)));
-        });
+        // Le notifiche: un pulsante grande quanto le schede. Ci portano anche ora e data, come in Windows
+        let id = HitId::NotifBellToggle;
+        let (hb, pb) = (m.hover[id as usize], m.press[id as usize]);
         let non_lette = d.notifications.unread_count;
-        if non_lette > 0 && nf < 0.5 {
-            self.cerchio(camp + 6.5, cy - 7.0, 3.6, col(ACCENTO, 1.0));
+        let nuove = if non_lette > 0 { 1.0 - nf } else { 0.0 };
+        self.cerchio(camp, cy, 15.0, bianco(0.07 + 0.10 * nf + 0.08 * hb * (1.0 - nf)));
+        self.cerchio(camp, cy, 15.0, col(ACCENTO, (0.26 + 0.12 * hb) * nuove));
+        self.attorno(camp, cy - 6.0, 1.0 + 0.06 * hb - 0.10 * pb, m.bell_swing_angle(), || {
+            self.icona(if d.silenzio { "bell-slash+" } else if nf > 0.5 || non_lette > 0 { "bell+" } else { "bell" }, camp, cy, 17.0, bianco(0.76 + 0.22 * hb.max(nf).max(nuove)));
+        });
+        if nuove > 0.01 {
+            let t = if non_lette > 9 { "9+".into() } else { non_lette.to_string() };
+            let (bx, by) = (camp + 10.5, cy - 9.5);
+            self.cerchio(bx, by, 7.0, col(ACCENTO, nuove));
+            self.testo(&t, r(bx - 12.0, by - 8.0, 24.0, 16.0), if t.len() > 1 { 8.5 } else { 9.5 }, 700, Centro, inchiostro(0.95 * nuove));
         }
+        let wd = self.car.larghezza(&d.date_short, 12.0, M);
+        self.zona(true, r(sx - 4.0, cy - 15.0, wo + 7.0 + wd + 6.0, 30.0), id);
+        self.zona(true, r(camp - 18.0, cy - 17.0, 34.0, 34.0), id);
         let hp = m.hover[HitId::PinToggle as usize];
         let fissato = d.config.pinned;
         self.attorno(punta, cy, 1.0 + 0.06 * hp, 0.0, || {

@@ -655,6 +655,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_due", false, ActiveTab::ControlCenter, Some(HitId::Attesa1)), ("ev_aspetta_tanti", false, ActiveTab::ControlCenter, None), ("ev_aspettano", false, ActiveTab::ControlCenter, None), ("ev_aspettano_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
         ("ch_comando", false, ActiveTab::ControlCenter, Some(HitId::RispSi)), ("ch_lungo", false, ActiveTab::ControlCenter, Some(HitId::RispVai)), ("ch_file", false, ActiveTab::ControlCenter, Some(HitId::RispNo)), ("ch_domanda", false, ActiveTab::ControlCenter, Some(HitId::Scelta1)), ("ch_guarda", false, ActiveTab::ControlCenter, None), ("ch_tanti", false, ActiveTab::ControlCenter, None),
         ("ev_partita", false, ActiveTab::ControlCenter, None), ("ev_allarme", false, ActiveTab::ControlCenter, None), ("ev_schermata", false, ActiveTab::ControlCenter, None), ("ev_testo", false, ActiveTab::ControlCenter, None), ("ev_testo_no", false, ActiveTab::ControlCenter, None), ("centro_testo", true, ActiveTab::ControlCenter, Some(HitId::ActTesto)),
+        ("da_leggere", true, ActiveTab::Agenti, None), ("da_leggere_su", true, ActiveTab::Casa, Some(HitId::NotifBellToggle)),
     ];
     for (nome, aperto, tab, hover) in passi {
         let mut notif = false;
@@ -675,6 +676,8 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
             }
             "ev_testo" => ev(Testo, "Text copied", "Invoice 4821 · total 96.00"),
             "ev_testo_no" => ev(TestoNo, "No text found", "Try a wider box"),
+            "da_leggere" => (d.notifications.unread_count, d.clock_hhmm, d.date_short) = (12, "23:48".into(), "Mer 30 dic".into()),
+            "da_leggere_su" => d.notifications.unread_count = 3,
             "ev_allarme" => ev(Allarme, "GPU at 86°", "Above your limit of 85°"),
             _ => {}
         }

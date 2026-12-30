@@ -108,6 +108,8 @@ pub struct AppConfig {
     pub testo: bool,
     /// 0 = nessuna, poi l'indice in `scorciatoia::PER_IL_TESTO`
     pub scorciatoia_testo: u8,
+    /// 0 = nessuna, poi l'indice in `scorciatoia::PER_LE_NOTIFICHE`
+    pub scorciatoia_notifiche: u8,
     /// Cosa si vedeva prima di passare a Essenziale o Completo, per poterci tornare
     pub mie: Option<Insieme>,
 }
@@ -288,6 +290,9 @@ impl AppConfig {
         if self.scorciatoia_testo as usize >= crate::scorciatoia::PER_IL_TESTO.len() {
             self.scorciatoia_testo = 0;
         }
+        if self.scorciatoia_notifiche as usize >= crate::scorciatoia::PER_LE_NOTIFICHE.len() {
+            self.scorciatoia_notifiche = 0;
+        }
     }
 }
 
@@ -336,6 +341,7 @@ impl Default for AppConfig {
             rispondi_codex: false,
             testo: true,
             scorciatoia_testo: 0,
+            scorciatoia_notifiche: 0,
             mie: None,
         }
     }

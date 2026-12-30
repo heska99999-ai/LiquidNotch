@@ -154,8 +154,8 @@ struct Fatti {
     /// Gli agenti da terminale trovati su questo PC
     terminale: Vec<(u8, crate::attese::Stato)>,
     antigravity: bool,
-    /// Scorciatoie già prese da altri: pannello e testo
-    occupate: [bool; 2],
+    /// Scorciatoie già prese da altri: pannello, testo, notifiche
+    occupate: [bool; 3],
     sicuro: bool,
     batteria: bool,
     schermi: Vec<Schermo>,
@@ -232,6 +232,10 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                     if f.occupate[0] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Apre e chiude il pannello ovunque sei") },
                     Scelta(combinazioni(&scorciatoia::SCELTE), c.scorciatoia as usize),
                     Config(|c, i| c.scorciatoia = i as u8)),
+                Riga::new("bell", tr("Scorciatoia per le notifiche"),
+                    if f.occupate[2] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Le apre ovunque sei, senza mouse") },
+                    Scelta(combinazioni(&scorciatoia::PER_LE_NOTIFICHE), c.scorciatoia_notifiche as usize),
+                    Config(|c, i| c.scorciatoia_notifiche = i as u8)),
                 Riga::new("text-aa", tr("Scorciatoia per il testo"),
                     if f.occupate[1] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Copia il testo da una zona dello schermo") },
                     Scelta(combinazioni(&scorciatoia::PER_IL_TESTO), c.scorciatoia_testo as usize),
@@ -664,7 +668,7 @@ impl Fin {
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
-        n.occupate = [0, 1].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
+        n.occupate = [0, 1, 2].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
         n.sicuro = self.sicuro.is_some();
         let nuovo = n != self.fatti;

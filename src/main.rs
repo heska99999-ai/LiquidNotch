@@ -222,6 +222,9 @@ unsafe fn applica(hwnd: HWND) {
     if cambia(|c| c.scorciatoia as i64) {
         scorciatoia::registra(hwnd, scorciatoia::PANNELLO, cfg.scorciatoia);
     }
+    if cambia(|c| c.scorciatoia_notifiche as i64) {
+        scorciatoia::registra(hwnd, scorciatoia::NOTIFICHE, cfg.scorciatoia_notifiche);
+    }
     if cambia(|c| if c.testo { c.scorciatoia_testo as i64 } else { 0 }) {
         scorciatoia::registra(hwnd, scorciatoia::TESTO, if cfg.testo { cfg.scorciatoia_testo } else { 0 });
     }
@@ -258,8 +261,8 @@ unsafe fn applica(hwnd: HWND) {
     });
 }
 
-/// Dalla scorciatoia: apre il pannello o lo chiude, ovunque sia il mouse.
-unsafe fn apri_o_chiudi(hwnd: HWND) {
+/// Dalla scorciatoia: apre il pannello o lo chiude, ovunque sia il mouse. Con `notifiche` ci va dritto.
+unsafe fn apri_o_chiudi(hwnd: HWND, notifiche: bool) {
     let op = UI.with(|c| {
         let mut g = c.try_borrow_mut().ok()?;
         let ui = g.as_mut()?;
@@ -268,13 +271,18 @@ unsafe fn apri_o_chiudi(hwnd: HWND) {
         }
         let fissato = ui.data.lock().map(|g| g.config.pinned).unwrap_or(false);
         (ui.hover_dwell_since, ui.leave_grace_since) = (None, None);
-        if ui.is_expanded(fissato) && !ui.user_hidden {
+        if ui.is_expanded(fissato) && !ui.user_hidden && (!notifiche || ui.notif_panel_open) {
             ui.expanded_hover = false;
-            if fissato {
+            if notifiche && fissato {
+                ui.notif_panel_open = false;
+            } else if fissato {
                 ui.cambia_config(|c| c.pinned = false);
             }
         } else {
             ui.expanded_hover = true;
+            if notifiche {
+                ui.apri_notifiche();
+            }
         }
         ui.ensure_anim_timer();
         ui.user_hidden.then(|| ui.handle_tray_event(TrayMenuEvent::ToggleVisible))
@@ -1493,14 +1501,8 @@ unsafe fn wnd_proc_inner(
                                 HitId::MinutiPiu => ui.gira_durata(1),
                                 HitId::MinutiMeno => ui.gira_durata(-1),
                                 HitId::RipSvuota => ripiano::svuota(&ui.data),
-                                HitId::NotifBellToggle => {
-                                    ui.notif_panel_open = !ui.notif_panel_open;
-                                    if ui.notif_panel_open {
-                                        ui.motion.notif_scroll.snap(0.0);
-                                        let _ =
-                                            ui.cmd_tx.send(BackendCommand::MarkNotificationsRead);
-                                    }
-                                }
+                                HitId::NotifBellToggle if ui.notif_panel_open => ui.notif_panel_open = false,
+                                HitId::NotifBellToggle => ui.apri_notifiche(),
                                 HitId::PinToggle => {
                                     let next_pin = ui
                                         .data
@@ -1916,7 +1918,7 @@ unsafe fn wnd_proc_inner(
             LRESULT(0)
         }
         WM_HOTKEY => {
-            apri_o_chiudi(hwnd);
+            apri_o_chiudi(hwnd, wparam.0 == scorciatoia::NOTIFICHE);
             LRESULT(0)
         }
         WM_ALIMENTAZIONE => {
