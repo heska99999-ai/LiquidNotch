@@ -29,6 +29,16 @@ pub struct Lavoro {
     pub aspetta: bool,
 }
 
+/// Una conversazione finita che in T3 Code non è ancora stata aperta.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finita {
+    pub lavoro: Lavoro,
+    /// Secondi dal 1970
+    pub fine: i64,
+    /// Si è fermata per un errore
+    pub errore: bool,
+}
+
 /// Una conversazione, e cosa sta chiedendo.
 pub type Chiesta = (Arc<str>, Arc<Richiesta>);
 
@@ -58,6 +68,20 @@ const QUERY: &str = "select r.run_id, r.thread_id, r.status, \
     or (q.quando is not null and t.archived_at is null \
     and not exists(select 1 from orchestration_v2_projection_runs x where x.thread_id=r.thread_id and x.ordinal>r.ordinal))) \
     order by r.requested_at";
+
+/// Finite nelle ultime ore e non ancora aperte: T3 Code si segna quando si guarda ogni conversazione.
+/// Conta solo l'ultimo giro, e non quelle fatte lavorare da un altro agente.
+const DA_VEDERE: &str = "select r.thread_id, ifnull(t.title,''), strftime('%s', coalesce(json_extract(r.payload_json,'$.startedAt'), r.requested_at)), \
+    strftime('%s', r.completed_at), r.status, ifnull(r.provider_instance_id, r.provider), ifnull(json_extract(r.payload_json,'$.modelSelection.model'),'') \
+    from orchestration_v2_projection_runs r join orchestration_v2_projection_threads t on t.thread_id=r.thread_id \
+    where r.completed_at > strftime('%Y-%m-%dT%H:%M:%fZ','now','-12 hours') and r.status in ('completed','failed') \
+    and t.deleted_at is null and t.archived_at is null and json_extract(t.payload_json,'$.lineage.parentThreadId') is null \
+    and json_extract(t.payload_json,'$.lastVisitedAt') < r.completed_at and json_extract(t.payload_json,'$.settledAt') is null \
+    and not exists(select 1 from orchestration_v2_projection_runs x where x.thread_id=r.thread_id and x.ordinal>r.ordinal) \
+    order by r.completed_at desc limit 8";
+
+/// Quando una finisce mentre la si guarda, T3 Code lo segna un attimo dopo.
+const APPENA: i64 = 3;
 
 /// Quali agenti si stanno usando, e con che modello. Contano anche quelli chiamati da altri agenti.
 const USATI: &str = "select ifnull(provider_instance_id, provider), \
@@ -151,9 +175,10 @@ pub fn in_attesa(d: &AppData) -> impl Iterator<Item = &Lavoro> {
     d.t3.iter().filter(|l| l.aspetta)
 }
 
-/// Quella che merita il clic: prima chi aspetta, poi l'ultima partita.
-pub fn principale(d: &AppData) -> Option<&Lavoro> {
-    in_attesa(d).next().or(d.t3.last())
+/// Le notifiche di Windows che meritano una bolla. Quelle di T3 Code no, se i suoi agenti hanno già la loro.
+pub fn da_leggere(d: &AppData) -> impl Iterator<Item = &NotificationItem> {
+    let doppie = d.config.t3 && d.config.bolla.t3;
+    d.notifications.items.iter().filter(move |n| !n.read && !(doppie && n.app_id == crate::animation::T3))
 }
 
 pub fn adesso() -> i64 {
@@ -184,26 +209,51 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
         // Nel terminale il nome dell'agente è già nel titolo
         if l.chi.is_empty() || crate::attese::e_di_qui(&l.thread) { t.into() } else { format!("{} · {t}", l.chi) }
     };
-    let mut v: Vec<NotificationItem> = in_attesa(d).chain(d.t3.iter().rev().filter(|l| !l.aspetta)).map(|l| NotificationItem {
+    let riga_di = |l: &Lavoro, body: String, quanto: i64| NotificationItem {
         id: riga(&l.thread),
         app_id: figura_di(&l.chi, &l.thread).0,
         app_name: if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
         app_accent_rgb: crate::theme::VIOLA,
         title: l.titolo.to_string(),
-        body: detto(l),
-        time_hhmm: durata(ora - l.inizio),
+        body,
+        time_hhmm: durata(quanto),
         arrival_unix: l.inizio,
         read: true,
         attiva: String::new(),
         protocollo: false,
-    }).collect();
+    };
+    let mut v: Vec<NotificationItem> = in_attesa(d).map(|l| riga_di(l, detto(l), ora - l.inizio)).collect();
+    v.extend(da_vedere(d).map(|f| riga_di(&f.lavoro, {
+        let t = if f.errore { tr("Si è fermato per un errore").into() } else { tf("Ha finito · {}", &[&durata(f.fine - f.lavoro.inizio)]) };
+        if f.lavoro.chi.is_empty() { t } else { format!("{} · {t}", f.lavoro.chi) }
+    }, ora - f.fine)));
+    v.extend(d.t3.iter().rev().filter(|l| !l.aspetta).map(|l| riga_di(l, detto(l), ora - l.inizio)));
     v.extend(d.notifications.items.iter().cloned());
     v
 }
 
 pub fn da_riga(d: &AppData, id: u64) -> Option<Arc<str>> {
-    d.t3.iter().find(|l| riga(&l.thread) == id).map(|l| l.thread.clone())
+    d.t3.iter().chain(d.finite.iter().map(|f| &f.lavoro)).find(|l| riga(&l.thread) == id).map(|l| l.thread.clone())
 }
+
+/// Quelle finite e non ancora aperte. Se è ripartita non conta più.
+pub fn da_vedere(d: &AppData) -> impl Iterator<Item = &Finita> {
+    d.finite.iter().filter(|f| d.config.bolla.finiti && !d.t3.iter().any(|l| l.thread == f.lavoro.thread))
+}
+
+/// Aperta da qui: la bolla se ne va subito, senza aspettare che T3 Code se lo segni.
+pub fn vista(d: &mut AppData, thread: &str) {
+    if d.finite.iter().any(|f| *f.lavoro.thread == *thread) {
+        d.finite.retain(|f| *f.lavoro.thread != *thread);
+        if let Ok(mut a) = APERTE.lock() {
+            a.retain(|a| *a.0 != *thread);
+            a.push((thread.into(), adesso()));
+        }
+    }
+}
+
+/// Le conversazioni aperte dal notch, e quando.
+static APERTE: Mutex<Vec<(Arc<str>, i64)>> = Mutex::new(Vec::new());
 
 pub fn e_riga(id: u64) -> bool {
     id & RIGA != 0
@@ -253,6 +303,30 @@ fn leggi(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Riga>> {
             uso: Uso { istanza, modello, fine: None },
         })
     }).collect())
+}
+
+fn finite(sql: &Sqlite, d: &std::path::Path) -> Vec<(Finita, Uso)> {
+    let righe = sql.interroga(&d.join("statev2.sqlite").to_string_lossy(), 1, DA_VEDERE).unwrap_or_default();
+    let aperte = APERTE.lock().map(|a| a.clone()).unwrap_or_default();
+    righe.into_iter().filter_map(|c| {
+        let [thread, titolo, inizio, fine, stato, istanza, modello] = <[String; 7]>::try_from(c).ok()?;
+        let titolo = if titolo.trim().is_empty() { tr("Conversazione").into() } else { titolo };
+        let lavoro = Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "".into(), inizio: inizio.parse().ok()?, aspetta: false };
+        let fine = fine.parse().ok()?;
+        let gia = aperte.iter().any(|a| a.0 == lavoro.thread && a.1 >= fine);
+        (!gia).then_some((Finita { lavoro, fine, errore: stato == "failed" }, Uso { istanza, modello, fine: None }))
+    }).collect()
+}
+
+fn metti_finite(data: &SharedData, v: Vec<Finita>) {
+    let cambiato = data.lock().is_ok_and(|mut g| {
+        let c = g.finite != v;
+        g.finite = v;
+        c
+    });
+    if cambiato {
+        crate::sveglia();
+    }
 }
 
 fn chieste(sql: &Sqlite, d: &std::path::Path) -> Vec<Chiesta> {
@@ -332,6 +406,7 @@ pub fn avvia(data: SharedData) {
             let Some(dir) = dir.filter(|_| vivo) else {
                 prima = None;
                 pubblica(&data, Vec::new(), di_t3);
+                metti_finite(&data, Vec::new());
                 pubblica_usati(&data, Vec::new());
                 continue;
             };
@@ -349,6 +424,7 @@ pub fn avvia(data: SharedData) {
                 // Servono solo le quote: niente bolla e niente avvisi
                 (prima, segno) = (None, s);
                 pubblica(&data, Vec::new(), di_t3);
+                metti_finite(&data, Vec::new());
                 continue;
             }
             let Some(mut righe) = leggi(&sql, &dir) else { continue };
@@ -357,6 +433,15 @@ pub fn avvia(data: SharedData) {
             for r in &mut righe {
                 r.lavoro.chi = crate::agenti::nome_di(&agenti, &r.uso).into();
             }
+            // Appena finita potrebbe essere davanti agli occhi: si riguarda al prossimo giro
+            let (fresche, viste): (Vec<_>, Vec<_>) = finite(&sql, &dir).into_iter().map(|(mut f, uso)| {
+                f.lavoro.chi = crate::agenti::nome_di(&agenti, &uso).into();
+                f
+            }).partition(|f| adesso() - f.fine < APPENA);
+            if !fresche.is_empty() {
+                segno = 0;
+            }
+            metti_finite(&data, viste);
             let novita = prima.as_ref().map(|p| confronta(p, &righe)).unwrap_or_default();
             let nuove = if righe.iter().any(|r| r.lavoro.aspetta) { chieste(&sql, &dir) } else { Vec::new() };
             if let Ok(mut g) = data.lock() {

@@ -99,7 +99,12 @@ const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
 
 const TIMER_TICK: usize = 2;
 
-const HOVER_DWELL_MS: u128 = 95;
+/// Per quanto il mouse deve stare fermo sulla pillola prima che si apra: chi ci passa sopra per andare altrove non si ferma.
+const HOVER_DWELL_MS: u128 = 220;
+/// E se accanto c'è qualcosa da cliccare, una bolla o una riga, a cui magari stava andando.
+const DWELL_VICINO_MS: u128 = 650;
+/// Fermo vuol dire entro questa distanza.
+const FERMO: f32 = 7.0;
 /// Di quanto sale la finestra per sparire sopra il bordo quando si gioca.
 const SALITA: f32 = 64.0;
 const LEAVE_GRACE_MS: u128 = 190;
@@ -412,7 +417,9 @@ struct UiState {
     last_present: Instant,
     cursor_inside: bool,
     hover_dwell_since: Option<Instant>,
-    /// Dopo un clic sulla bolla il mouse si trova sulla pillola, ma non è lì per aprire il pannello: finché non se ne va, resta chiuso
+    /// Dove si è fermato il mouse, da quando si conta
+    fermo: (f32, f32),
+    /// Dopo un clic su una bolla o su un avviso il mouse si trova sulla pillola, ma non è lì per aprire il pannello: finché non se ne va, resta chiuso
     dalla_bolla: Option<(POINT, Instant)>,
     leave_grace_since: Option<Instant>,
     expanded_hover: bool,
@@ -563,6 +570,9 @@ impl UiState {
 
     /// Porta a una conversazione: quella di T3 Code, o la scheda del terminale.
     fn vai_da(&self, thread: &str) {
+        if let Ok(mut g) = self.data.lock() {
+            t3::vista(&mut g, thread);
+        }
         if let Some(l) = t3::collegamento(thread) {
             let _ = self.cmd_tx.send(BackendCommand::Apri(l));
         }
@@ -626,24 +636,45 @@ impl UiState {
         self.expanded_hover = true;
     }
 
-    /// Clic sulla bolla: porta dritti alla cosa se è una sola, altrimenti apre l'elenco.
-    fn clic_bolla(&mut self) {
-        use animation::Satellite;
-        let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
-        let nuove: Vec<u64> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.id).collect();
-        let aspettano: Vec<_> = t3::in_attesa(&d).collect();
+    /// Il clic ha già portato dove doveva: finché il mouse resta lì, il pannello non si apre.
+    fn premuto(&mut self) {
         self.dalla_bolla = Some((cursore(), Instant::now()));
-        match self.motion.satellite {
-            // Chi aspetta viene prima di chi lavora. Se sono in tanti le righe tornano fuori, così si sceglie
-            // Se è uno solo e gli si può rispondere da qui si apre la richiesta, altrimenti la chat
-            Satellite::T3 if aspettano.len() > 1 || aspettano.first().is_some_and(|l| t3::chiede(&d, l).is_some_and(|r| r.ascolta.is_some())) => {
-                return self.motion.mostra_attese(&d);
+        self.hover_dwell_since = None;
+    }
+
+    /// Il mouse è sulla pillola e può aprire il pannello, se si ferma.
+    fn puo_aprire(&self) -> bool {
+        self.cursor_inside && !self.expanded_hover && !self.clic && self.dalla_bolla.is_none()
+            && !self.hovered_hit.is_some_and(|h| HitId::BOLLE.contains(&h))
+            && !self.motion.avviso_cliccabile() && self.motion.appena_finito().is_none()
+    }
+
+    /// Quanto deve star fermo: di più se stava andando verso una bolla o le righe di chi aspetta.
+    fn quanto_fermo(&self) -> u128 {
+        let (x, bordo) = (self.last_mouse_dip.0 - theme::CANVAS_W * 0.5, self.motion.w.target * 0.5 - 56.0);
+        let [sinistra, destra] = self.motion.ingombro_bolle(1.0);
+        let vicino = (destra > 0.0 && x > bordo) || (sinistra > 0.0 && -x > bordo) || self.motion.piano > 0.0;
+        if vicino { DWELL_VICINO_MS } else { HOVER_DWELL_MS }
+    }
+
+    /// Clic su una bolla: porta dritti alla cosa se è una sola, altrimenti apre l'elenco.
+    fn clic_bolla(&mut self, quale: usize) {
+        use animation::Satellite;
+        let Some(cosa) = self.motion.bolle.get(quale).map(|b| b.cosa.clone()) else { return };
+        let d = self.data.lock().map(|g| g.clone()).unwrap_or_default();
+        let nuove: Vec<u64> = t3::da_leggere(&d).map(|n| n.id).collect();
+        self.premuto();
+        match cosa {
+            // Se gli si può rispondere da qui si apre la richiesta, altrimenti la sua chat
+            Satellite::T3(t) => {
+                if t3::in_attesa(&d).any(|l| l.thread == t && t3::chiede(&d, l).is_some_and(|r| r.ascolta.is_some())) {
+                    return self.motion.mostra_attese(&d, Some(&t));
+                }
+                return self.vai_da(&t);
             }
-            Satellite::T3 if aspettano.len() == 1 => return self.vai_da(&aspettano[0].thread),
-            Satellite::T3 if d.t3.len() == 1 => return self.vai_da(&d.t3[0].thread),
             Satellite::Notifiche if nuove.len() > 1 => {
                 // Tutte della stessa app: la sua pila si apre già
-                let mut app: Vec<&str> = d.notifications.items.iter().filter(|n| !n.read).map(|n| n.app_id.as_str()).collect();
+                let mut app: Vec<&str> = t3::da_leggere(&d).map(|n| n.app_id.as_str()).collect();
                 app.dedup();
                 self.motion.pile.aperta = (app.len() == 1).then(|| app[0].to_string());
                 self.apri_notifiche();
@@ -654,7 +685,7 @@ impl UiState {
             }
             Satellite::Timer | Satellite::File => {
                 self.notif_panel_open = false;
-                self.tab = if self.motion.satellite == Satellite::Timer { ActiveTab::Timer } else { ActiveTab::File };
+                self.tab = if cosa == Satellite::Timer { ActiveTab::Timer } else { ActiveTab::File };
             }
             _ => self.apri_notifiche(),
         }
@@ -766,10 +797,9 @@ impl UiState {
             self.hover_dwell_since = None;
         }
         if let Some(dwell) = self.hover_dwell_since {
-            // While a live Notification Popup Banner is showing, let user hover/read it without auto-forcing full dashboard!
-            if self.motion.avviso_cliccabile() {
+            if !self.puo_aprire() {
                 self.hover_dwell_since = None;
-            } else if now.duration_since(dwell).as_millis() >= HOVER_DWELL_MS {
+            } else if now.duration_since(dwell).as_millis() >= self.quanto_fermo() {
                 self.hover_dwell_since = None;
                 self.expanded_hover = true;
             }
@@ -1087,12 +1117,13 @@ fn firma(d: &state::AppData, aperto: bool) -> String {
         d.config.style, d.config.glass_theme, d.config.pinned, d.timer.running, d.in_uso, parole::adesso(d),
     );
     let t3: String = d.t3.iter().map(|l| format!("{}{}{}{}", l.thread, l.aspetta, l.titolo, l.chi)).collect();
-    let base = format!("{base}|{t3}|{:?}|{}|{}", d.notturna, d.silenzio, d.sveglio);
+    let finite: String = d.finite.iter().map(|f| format!("{}{}", f.lavoro.thread, f.fine)).collect();
+    let base = format!("{base}|{t3}|{finite}|{:?}|{}|{}", d.notturna, d.silenzio, d.sveglio);
     if !aperto {
         return base;
     }
     // Con l'elenco aperto scorre anche il tempo delle conversazioni
-    let ora = if d.t3.is_empty() { 0 } else { t3::adesso() };
+    let ora = if d.t3.is_empty() && d.finite.is_empty() { 0 } else { t3::adesso() };
     format!(
         "{base}|{ora}|{}|{}|{:?}|{}|{}|{:.1}|{:.1}|{:.1}|{}|{}|{}|{}|{:.2}|{}|{:.2}|{}",
         d.gpu.temp_c, d.weather.temp_c, d.cpu_temp, d.cpu_pct, d.gpu.util_pct, d.ram_used_gb, d.net_down_mbps, d.net_up_mbps, d.media.title, d.media.artist,
@@ -1196,15 +1227,6 @@ unsafe fn wnd_proc_inner(
                             if !ui.cursor_inside {
                                 ui.cursor_inside = true;
                                 ui.scorda_bolla();
-                                if !ui.expanded_hover
-                                    && !ui.clic
-                                    && !ui.motion.avviso_cliccabile()
-                                {
-                                    ui.hover_dwell_since = Some(Instant::now());
-                                }
-                            } else if ui.motion.piano > 0.0 && ui.hover_dwell_since.is_none() && !ui.expanded_hover && !ui.clic && !ui.motion.avviso_cliccabile() {
-                                // Dalla riga di chi aspetta si è risaliti sulla pillola
-                                ui.hover_dwell_since = Some(Instant::now());
                             }
                         } else if ui.cursor_inside {
                             ui.cursor_inside = false;
@@ -1224,13 +1246,14 @@ unsafe fn wnd_proc_inner(
                         } else {
                             None
                         };
-                        // Sulla bolla il pannello non si apre: resta lì per il clic
-                        if new_hit == Some(HitId::Bolla) {
-                            ui.hover_dwell_since = None;
-                        } else if ui.hovered_hit == Some(HitId::Bolla) && !ui.expanded_hover && !ui.clic {
-                            ui.hover_dwell_since = Some(Instant::now());
-                        }
                         ui.hovered_hit = new_hit;
+                        // Finché si muove sta andando da qualche parte: si conta da quando si ferma.
+                        // Sulle bolle e sugli avvisi il pannello non si apre: restano lì per il clic
+                        if !ui.puo_aprire() {
+                            ui.hover_dwell_since = None;
+                        } else if ui.hover_dwell_since.is_none() || (mx - ui.fermo.0).hypot(my - ui.fermo.1) > FERMO {
+                            (ui.hover_dwell_since, ui.fermo) = (Some(Instant::now()), (mx, my));
+                        }
                         ui.ensure_anim_timer();
                     }
                 }
@@ -1275,6 +1298,13 @@ unsafe fn wnd_proc_inner(
                             .find(|z| z.contains(mx, my))
                             .map(|z| z.id);
 
+                        // L'avviso è rientrato proprio mentre si cliccava: il clic era per lui
+                        let hit = match ui.motion.appena_finito().filter(|_| hit.is_none() && !ui.expanded_hover) {
+                            Some(TransientHudKind::Notification) => Some(HitId::NotifPopupOpen),
+                            Some(TransientHudKind::Evento) if ui.motion.evento.as_ref().is_some_and(|e| e.tipo != eventi::Tipo::T3Aspetta && e.dove() != eventi::Dove::Niente) => Some(HitId::Avviso),
+                            _ => hit,
+                        };
+
                         // Handle live Notification Popup Banner click/dismiss while collapsed!
                         if let Some(id) = hit {
                             if id == HitId::NotifPopupDismiss {
@@ -1283,6 +1313,7 @@ unsafe fn wnd_proc_inner(
                                     let _ = ui.cmd_tx.send(BackendCommand::DismissNotification(n.id));
                                 }
                                 ui.motion.dismiss_hud();
+                                ui.premuto();
                                 ui.ensure_anim_timer();
                                 ui.tick_and_present();
                                 return;
@@ -1290,6 +1321,7 @@ unsafe fn wnd_proc_inner(
                             if id == HitId::NotifPopupOpen {
                                 ui.motion.trigger_press(id, mx, my);
                                 ui.motion.dismiss_hud();
+                                ui.premuto();
                                 if let Some(n) = &ui.motion.popup_notif {
                                     let _ = ui.cmd_tx.send(BackendCommand::ActivateNotificationApp(n.id));
                                 }
@@ -1302,6 +1334,7 @@ unsafe fn wnd_proc_inner(
                         if hit == Some(HitId::Avviso) {
                             ui.motion.trigger_press(HitId::Avviso, mx, my);
                             ui.motion.dismiss_hud();
+                            ui.premuto();
                             if let Some(e) = ui.motion.evento.clone() {
                                 ui.vai_dove(e.dove(), hwnd);
                             }
@@ -1329,6 +1362,7 @@ unsafe fn wnd_proc_inner(
                                 ui.vai_da(&a.lavoro.thread);
                             }
                             ui.motion.dismiss_hud();
+                            ui.premuto();
                             ui.ensure_anim_timer();
                             ui.tick_and_present();
                             return;
@@ -1342,9 +1376,9 @@ unsafe fn wnd_proc_inner(
                             return;
                         }
 
-                        if hit == Some(HitId::Bolla) {
-                            ui.motion.trigger_press(HitId::Bolla, mx, my);
-                            ui.clic_bolla();
+                        if let Some(i) = HitId::BOLLE.iter().position(|h| Some(*h) == hit) {
+                            ui.motion.trigger_press(HitId::BOLLE[i], mx, my);
+                            ui.clic_bolla(i);
                             ui.ensure_anim_timer();
                             ui.tick_and_present();
                             return;
@@ -1670,7 +1704,7 @@ unsafe fn wnd_proc_inner(
                                 HitId::ActTaskMgr => {
                                     let _ = ui.cmd_tx.send(BackendCommand::QuickTaskManager);
                                 }
-                                HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Avviso | HitId::Ultimo => {}
+                                HitId::NotifPopupOpen | HitId::NotifPopupDismiss | HitId::Bolla | HitId::Bolla1 | HitId::Bolla2 | HitId::Bolla3 | HitId::Bolla4 | HitId::Bolla5 | HitId::Avviso | HitId::Ultimo => {}
                                 HitId::Attesa0 | HitId::Attesa1 | HitId::Attesa2 | HitId::Attesa3 | HitId::AttesaAltri => {}
                                 HitId::RispSi | HitId::RispNo | HitId::RispVai | HitId::Scelta0 | HitId::Scelta1 | HitId::Scelta2 | HitId::Scelta3 => {}
                                 // Già gestite sopra
@@ -2303,6 +2337,7 @@ fn main() {
                 last_present: Instant::now(),
                 cursor_inside: false,
                 hover_dwell_since: None,
+                fermo: (0.0, 0.0),
                 dalla_bolla: None,
                 leave_grace_since: None,
                 expanded_hover: false,

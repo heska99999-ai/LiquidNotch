@@ -146,19 +146,21 @@ impl Default for Schede {
     }
 }
 
-/// Cosa può comparire nella bolla accanto alla pillola.
+/// Cosa può comparire nelle bolle accanto alla pillola. Sono soprattutto per gli agenti: le notifiche normali solo se si vuole.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Bolla {
     pub timer: bool,
     pub notifiche: bool,
     pub t3: bool,
+    /// Gli agenti che hanno finito, finché non se ne apre la chat
+    pub finiti: bool,
     pub ripiano: bool,
 }
 
 impl Default for Bolla {
     fn default() -> Self {
-        Self { timer: true, notifiche: true, t3: true, ripiano: true }
+        Self { timer: true, notifiche: false, t3: true, finiti: true, ripiano: true }
     }
 }
 
@@ -617,6 +619,8 @@ pub struct AppData {
     pub in_uso: [Option<String>; 2],
     pub ripiano: Vec<crate::ripiano::Voce>,
     pub t3: Vec<crate::t3::Lavoro>,
+    /// Quelle finite che in T3 Code non sono ancora state aperte
+    pub finite: Vec<crate::t3::Finita>,
     /// Cosa chiede chi aspetta: dai biglietti dei ganci, a cui si può rispondere, e dall'archivio di T3 Code
     pub richieste: Vec<crate::t3::Chiesta>,
     pub chieste_t3: Vec<crate::t3::Chiesta>,
@@ -670,6 +674,7 @@ impl Default for AppData {
             eventi_seq: 0,
             in_uso: [None, None],
             ripiano: Vec::new(),
+            finite: Vec::new(),
             richieste: Vec::new(),
             chieste_t3: Vec::new(),
             t3: Vec::new(),

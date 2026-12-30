@@ -26,7 +26,6 @@ pub struct Uniformi {
     pub misc: [f32; 4],
     pub corpo: [f32; 4],
     pub forma: [f32; 4],
-    pub bolla: [f32; 4],
     pub collo: [f32; 4],
     pub sfondo: [f32; 4],
     pub aspetto: [f32; 4],
@@ -40,6 +39,7 @@ pub struct Uniformi {
     pub compatto: [f32; 4],
     pub chiama: [f32; 4],
     pub tela: [f32; 4],
+    pub bolle: [[f32; 4]; crate::animation::BOLLE_MAX],
 }
 
 /// Texture su cui Direct2D disegna e che lo shader legge.

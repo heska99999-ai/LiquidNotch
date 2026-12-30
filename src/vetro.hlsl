@@ -1,10 +1,9 @@
 // Vetro liquido: un solo passaggio. La sagoma è un campo di distanze, quindi pillola, gocce e
 // bordo dello schermo si fondono come un liquido; il contenuto passa attraverso la stessa rifrazione.
 cbuffer K : register(b0) {
-    float4 misc;     // di quanto va spostata la x, -, scala, tempo
+    float4 misc;     // di quanto va spostata la x, quante bolle, scala, tempo
     float4 corpo;    // cx, cy, mezza larghezza, mezza altezza
     float4 forma;    // raggio, k bordo superiore, quanto il corpo sporge sopra lo schermo, intensità ombra
-    float4 bolla;    // x, y, raggio, k fusione
     float4 collo;    // x, y in basso, raggio, k fusione
     float4 sfondo;   // ox, oy, 1/larghezza, 1/altezza
     float4 aspetto;  // dissolvenza sfondo, luminosità, 1 = fumé, 1 = sfondo disponibile
@@ -18,6 +17,7 @@ cbuffer K : register(b0) {
     float4 compatto; // alfa, sfocatura, scala, -
     float4 chiama;   // rgb, forza: qualcuno aspetta una risposta
     float4 tela;     // dal disegno alle tele: per quanto moltiplicare (x, y) e quanto aggiungere
+    float4 bolle[6]; // x, y, raggio, k fusione
 };
 Texture2D soft0 : register(t0);
 Texture2D sharp0 : register(t1);
@@ -69,7 +69,7 @@ float campo(float2 p) {
         float giu = saturate(q.y / corpo.w);
         d -= bande[1].y * banda(q.x / corpo.z) * giu * giu;
     }
-    if (bolla.z > 0.5) d = smin(d, length(p - bolla.xy) - bolla.z, bolla.w);
+    [loop] for (int i = 0; i < (int)misc.y; i++) d = smin(d, length(p - bolle[i].xy) - bolle[i].z, bolle[i].w);
     if (collo.z > -8.0 && collo.w > 0.0) {
         float2 c = p - float2(collo.x, clamp(p.y, -20, collo.y));
         // Il bordo dello schermo conta solo attorno al collo, e si ritira prima di sparire: niente ombre tagliate
@@ -147,15 +147,18 @@ float4 ps(VO i) : SV_Target {
     if (chiama.w > 0.004) {
         // Solo attorno a pillola e bolla: attaccato in alto il campo segue tutto il bordo dello schermo
         float vicini = squadra(p - corpo.xy, corpo.zw, forma.x);
-        if (bolla.z > 0.5) vicini = min(vicini, length(p - bolla.xy) - bolla.z);
+        [loop] for (int i = 0; i < (int)misc.y; i++) vicini = min(vicini, length(p - bolle[i].xy) - bolle[i].z);
         float o = max(d, 0);
         float g = (0.62 * exp(-o / 3.2) + 0.38 * exp(-o / 9.0)) * saturate(1 - o / 26.0) * saturate(1 - max(vicini, 0) / 26.0);
         g *= chiama.w * 0.80;
         fuori = float4(fuori.rgb * (1 - g) + chiama.rgb * g, max(fuori.a, g));
     }
-    // Icona e numerino della bolla stanno sopra il vetro, come un adesivo: né ritagliati né attraversati dal bordo
+    // Icona e numerino delle bolle stanno sopra il vetro, come un adesivo: né ritagliati né attraversati dal bordo
     float4 adesivo = 0;
-    bool su_bolla = bolla.z > 0 && compatto.x > 0.004 && length(p - bolla.xy) < bolla.z + 7.0;
+    bool su_bolla = false;
+    if (compatto.x > 0.004) {
+        [loop] for (int i = 0; i < (int)misc.y; i++) su_bolla = su_bolla || length(p - bolle[i].xy) < bolle[i].z + 7.0;
+    }
     if (su_bolla) adesivo = leggi(compat, corpo.xy + (p - corpo.xy) / compatto.z, compatto.y) * compatto.x;
     if (copertura <= 0) return sopra(adesivo, fuori);
 

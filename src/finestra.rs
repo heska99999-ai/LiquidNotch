@@ -283,14 +283,15 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 v.push(meteo());
             }
             let mut b = vec![
-                Riga::new("bell", tr("Notifiche da leggere"), tr("L'icona di chi ha scritto, finché non le apri"), Interruttore(c.bolla.notifiche), Config(|c, _| c.bolla.notifiche = !c.bolla.notifiche)),
                 Riga::new("timer", tr("Timer"), tr("Quanto manca, mentre corre"), Interruttore(c.bolla.timer), Config(|c, _| c.bolla.timer = !c.bolla.timer)),
                 Riga::new("tray", tr("Ripiano"), tr("Quanti file ci hai lasciato"), Interruttore(c.bolla.ripiano), Config(|c, _| c.bolla.ripiano = !c.bolla.ripiano)),
+                Riga::new("bell", tr("Notifiche da leggere"), tr("L'icona di chi ha scritto, finché non le apri"), Interruttore(c.bolla.notifiche), Config(|c, _| c.bolla.notifiche = !c.bolla.notifiche)),
             ];
             if f.t3 || !f.terminale.is_empty() {
-                b.insert(1, Riga::new("chat-circle-dots", if f.terminale.is_empty() { "T3 Code" } else { tr("Agenti IA") }, tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
+                b.insert(0, Riga::new("check-circle", tr("Agenti che hanno finito"), tr("Con un pallino, finché non apri la chat"), Interruttore(c.bolla.finiti), Config(|c, _| c.bolla.finiti = !c.bolla.finiti)).se(f.t3 && c.bolla.t3));
+                b.insert(0, Riga::new("chat-circle-dots", if f.terminale.is_empty() { "T3 Code" } else { tr("Agenti IA") }, tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
             }
-            let mut gruppi = vec![g("", v), g(tr("Nella bolla accanto"), b)];
+            let mut gruppi = vec![g("", v), g(tr("Nelle bolle accanto"), b)];
             if c.in_vista.contains(&Voce::Agente) && f.agenti.len() > 1 {
                 let scelto = voci::agente_scelto(&f.agenti, &c.agente);
                 let mut righe = vec![Riga::new("sparkle", tr("Automatico"), if f.t3 { tr("Tutti quelli che stai usando in T3 Code, anche insieme") } else { tr("Quello che ha consumato di più") }, Spunta(scelto.is_none()), Fai::Agente(0))];

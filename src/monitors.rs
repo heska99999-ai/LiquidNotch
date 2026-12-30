@@ -927,8 +927,12 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                         let _ = notif_tx.send(NotifCommand::MarkRead);
                     }
                     BackendCommand::ActivateNotificationApp(id) => {
-                        let (riga, n) = data.lock().map(|g| {
-                            (crate::t3::da_riga(&g, id), g.notifications.items.iter().find(|i| i.id == id).cloned())
+                        let (riga, n) = data.lock().map(|mut g| {
+                            let riga = crate::t3::da_riga(&g, id);
+                            if let Some(t) = &riga {
+                                crate::t3::vista(&mut g, t);
+                            }
+                            (riga, g.notifications.items.iter().find(|i| i.id == id).cloned())
                         }).unwrap_or_default();
                         match riga {
                             Some(t) if crate::attese::e_di_qui(&t) => crate::attese::vai(&t, &data),

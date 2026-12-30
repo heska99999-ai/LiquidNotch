@@ -1,7 +1,8 @@
 use std::collections::VecDeque;
+use std::sync::Arc;
 use std::time::Instant;
 
-use crate::eventi::{Evento, Tipo};
+use crate::eventi::{Dove, Evento, Tipo};
 use crate::state::{ActiveTab, AppData, NotchStyle, NotificationItem};
 use crate::theme::{
     CANVAS_W, COMPACT_IDLE_H, COMPACT_IDLE_W, COMPACT_MEDIA_H,
@@ -24,7 +25,7 @@ fn righe_attesa(n: usize, posto: usize) -> usize {
 }
 
 /// Come si chiama T3 Code nelle notifiche di Windows, e quanto si aspetta l'avviso del notch prima di mostrare la sua.
-const T3: &str = "com.t3tools.t3code";
+pub const T3: &str = "com.t3tools.t3code";
 const ATTESA_T3: f32 = 1.6;
 
 /// Per quanti secondi respira la luce di chi aspetta.
@@ -120,8 +121,13 @@ pub enum HitId {
     NotifDismiss4,
     PilaChiudi,
     PilaVia,
-    // Bolla satellite accanto alla pillola
+    // Bolle accanto alla pillola
     Bolla,
+    Bolla1,
+    Bolla2,
+    Bolla3,
+    Bolla4,
+    Bolla5,
     // Attività dal vivo
     Avviso,
     // Chi aspetta una risposta: una riga ciascuno, poi quelli che non ci stanno
@@ -238,6 +244,7 @@ impl HitId {
     pub const NOTIFICA_VIA: [HitId; SLOT] = [HitId::NotifDismiss0, HitId::NotifDismiss1, HitId::NotifDismiss2, HitId::NotifDismiss3, HitId::NotifDismiss4];
     pub const RITAGLIO: [HitId; RITAGLI] = [HitId::Rit0, HitId::Rit1, HitId::Rit2, HitId::Rit3];
     pub const RITAGLIO_VIA: [HitId; RITAGLI] = [HitId::RitVia0, HitId::RitVia1, HitId::RitVia2, HitId::RitVia3];
+    pub const BOLLE: [HitId; BOLLE_MAX] = [HitId::Bolla, HitId::Bolla1, HitId::Bolla2, HitId::Bolla3, HitId::Bolla4, HitId::Bolla5];
     pub const ATTESA: [HitId; RIGHE_ATTESA] = [HitId::Attesa0, HitId::Attesa1, HitId::Attesa2, HitId::Attesa3];
     pub const SCELTA: [HitId; crate::richiesta::SCELTE] = [HitId::Scelta0, HitId::Scelta1, HitId::Scelta2, HitId::Scelta3];
     pub const AGENTE: [HitId; 6] = [HitId::Ag0, HitId::Ag1, HitId::Ag2, HitId::Ag3, HitId::Ag4, HitId::Ag5];
@@ -395,13 +402,57 @@ impl Rullo {
     }
 }
 
-/// Cosa mostra la bolla satellite.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Cosa mostra una bolla.
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Satellite {
     Timer,
     Notifiche,
     File,
-    T3,
+    /// Una conversazione di un agente
+    T3(Arc<str>),
+    /// Quelle che non ci stanno, tutte insieme
+    Altri(usize),
+}
+
+impl Satellite {
+    fn stessa(&self, o: &Self) -> bool {
+        self == o || matches!((self, o), (Self::Altri(_), Self::Altri(_)))
+    }
+}
+
+/// Come sta un agente nella sua bolla.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Come {
+    Lavora,
+    Aspetta,
+    Finito,
+    Errore,
+}
+
+/// Quante se ne disegnano, contando quelle che se ne stanno andando, e quante ne stanno fuori insieme.
+pub const BOLLE_MAX: usize = 6;
+const BOLLE_FUORI: usize = 4;
+/// Vetro libero fra la pillola e la prima bolla, e fra una bolla e l'altra.
+pub const STACCO: f32 = 8.0;
+pub const FRA_BOLLE: f32 = 7.0;
+
+/// Una bolla accanto alla pillola: nasce lì dentro, si stacca e si mette in fila.
+pub struct Bolla {
+    pub cosa: Satellite,
+    /// 1 a destra, -1 a sinistra
+    pub lato: f32,
+    /// 0 nella pillola, 1 al suo posto
+    pub t: Spring,
+    /// Che posto ha nella fila
+    pub posto: Spring,
+    /// L'agente com'era l'ultima volta: serve anche mentre se ne va
+    pub agente: Option<(crate::t3::Lavoro, Come)>,
+}
+
+/// L'agente di una conversazione, al lavoro o finita da poco.
+fn agente(d: &AppData, thread: &str) -> Option<(crate::t3::Lavoro, Come)> {
+    let vivo = d.t3.iter().find(|l| *l.thread == *thread).map(|l| (l.clone(), if l.aspetta { Come::Aspetta } else { Come::Lavora }));
+    vivo.or_else(|| d.finite.iter().find(|f| *f.lavoro.thread == *thread).map(|f| (f.lavoro.clone(), if f.errore { Come::Errore } else { Come::Finito })))
 }
 
 /// Tessere del Centro che si accendono: luce notturna, silenzio, sveglio.
@@ -431,9 +482,10 @@ pub struct Tessera {
 }
 
 pub struct MotionState {
-    /// Bolla che si stacca dalla pillola: 0 = fusa, 1 = separata.
-    pub bolla: Spring,
-    pub satellite: Satellite,
+    /// Quelle accanto alla pillola, nell'ordine in cui sono arrivate
+    pub bolle: Vec<Bolla>,
+    /// L'ultimo avviso rientrato da solo, e quando
+    finito: Option<(TransientHudKind, Instant)>,
     /// Comparsa del pannello, indipendente dalla forma: così non resta mai vuoto.
     pub rivela: Spring,
     /// La pillola si inclina verso il cursore.
@@ -558,8 +610,8 @@ pub struct MotionState {
 impl MotionState {
     pub fn new() -> Self {
         Self {
-            bolla: Spring::molla(0.0, 0.46, 0.68).fine(),
-            satellite: Satellite::Notifiche,
+            bolle: Vec::new(),
+            finito: None,
             rivela: Spring::molla(0.0, 0.5, 1.0).fine(),
             lean: Spring::molla(0.0, 0.5, 0.7),
             orologio: Rullo::nuovo(),
@@ -664,8 +716,12 @@ impl MotionState {
     }
 
     /// Dalla bolla, quando aspettano in più di uno: le righe tornano fuori, così si sceglie.
-    pub fn mostra_attese(&mut self, d: &AppData) {
-        let Some(l) = crate::t3::in_attesa(d).next() else { return };
+    /// Se si sa di quale si parla, sta in cima.
+    pub fn mostra_attese(&mut self, d: &AppData, prima: Option<&str>) {
+        let Some(l) = crate::t3::in_attesa(d).find(|l| prima.is_none_or(|p| *l.thread == *p)) else { return };
+        if prima.is_some() {
+            self.attese = vec![Attesa { lavoro: l.clone(), eta: 0.0, y: Spring::molla(0.0, 0.34, 0.9).with_precision(0.05, 0.3), scheda: None, pronta: 0.0 }];
+        }
         let e = Evento { id: 0, tipo: Tipo::T3Aspetta, titolo: l.titolo.to_string(), sotto: String::new(), apri: l.thread.to_string(), quando: Instant::now(), mini: None };
         self.mostra_evento(e, d.config.durata.fattore());
     }
@@ -873,9 +929,71 @@ impl MotionState {
             && match self.hud_kind {
                 TransientHudKind::Notification => true,
                 // Sotto la pillola intera conta solo la sua riga: sul resto si apre il pannello come sempre
-                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| !e.apri.is_empty()) && (self.piano <= 0.0 || self.cursor_y.target > self.top_y.target + self.piano),
+                TransientHudKind::Evento => self.evento.as_ref().is_some_and(|e| e.tipo == Tipo::T3Aspetta || e.dove() != Dove::Niente) && (self.piano <= 0.0 || self.cursor_y.target > self.top_y.target + self.piano),
                 _ => false,
             }
+    }
+
+    /// L'avviso appena rientrato da solo: chi stava andando a cliccarlo arriva comunque.
+    pub fn appena_finito(&self) -> Option<TransientHudKind> {
+        self.finito.filter(|f| f.1.elapsed().as_millis() < 700 && self.hud_remaining <= 0.0).map(|f| f.0)
+    }
+
+    /// Mette in fila le bolle. `fuori` = la pillola è a riposo; `spazio` = quanto ce n'è per parte, `passo` = da una all'altra.
+    fn sincronizza_bolle(&mut self, d: &AppData, fuori: bool, spazio: f32, passo: f32) {
+        let per_parte = (((spazio - STACCO) / passo).max(0.0) as usize).min(BOLLE_FUORI);
+        let volute = if fuori { satelliti(d, (per_parte * 2).min(BOLLE_FUORI)) } else { Vec::new() };
+        for b in &mut self.bolle {
+            let ora = volute.iter().find(|v| v.stessa(&b.cosa));
+            b.t.set_target(if ora.is_some() { 1.0 } else { 0.0 });
+            if let Some(o) = ora {
+                b.cosa = o.clone();
+            }
+        }
+        self.bolle.retain(|b| b.t.target > 0.5 || b.t.pos > 0.02);
+        for v in volute {
+            if self.bolle.len() < BOLLE_MAX && !self.bolle.iter().any(|b| b.cosa.stessa(&v)) {
+                self.bolle.push(Bolla { cosa: v, lato: 0.0, t: Spring::molla(0.0, 0.46, 0.68).fine(), posto: Spring::molla(0.0, 0.40, 0.82).fine(), agente: None });
+                self.bolle.last_mut().unwrap().t.set_target(1.0);
+            }
+        }
+        // Prima a destra, poi a sinistra. Quelle in più stanno sempre in fondo.
+        // Col mouse lì vicino nessuna cambia posto: si stava per cliccarla
+        self.bolle.sort_by_key(|b| matches!(b.cosa, Satellite::Altri(_)));
+        let posti = |i: usize| if i < per_parte { (1.0, i) } else { (-1.0, i - per_parte) };
+        let presi: Vec<_> = self.bolle.iter().filter(|b| b.t.target > 0.5 && b.lato != 0.0).map(|b| (b.lato, b.posto.target as usize)).collect();
+        let mut i = 0;
+        for b in &mut self.bolle {
+            if let Satellite::T3(t) = &b.cosa {
+                b.agente = agente(d, t).or(b.agente.take());
+            }
+            if b.t.target < 0.5 {
+                continue;
+            }
+            if self.cursore_dentro && b.lato != 0.0 {
+                continue;
+            }
+            // Una nuova, col mouse lì, prende il primo posto rimasto libero
+            while self.cursore_dentro && i < BOLLE_FUORI && presi.contains(&posti(i)) {
+                i += 1;
+            }
+            let (lato, posto) = posti(i);
+            i += 1;
+            if b.lato == 0.0 || b.t.pos < 0.05 {
+                b.lato = lato;
+                b.posto.snap(posto as f32);
+            } else if b.lato != lato {
+                // Cambia parte: rientra e rispunta di là
+                b.t.set_target(0.0);
+            } else {
+                b.posto.set_target(posto as f32);
+            }
+        }
+    }
+
+    /// Fin dove arrivano le bolle, a sinistra e a destra della pillola.
+    pub fn ingombro_bolle(&self, passo: f32) -> [f32; 2] {
+        [-1.0, 1.0].map(|lato| self.bolle.iter().filter(|b| b.t.target > 0.5 && b.lato == lato).map(|b| STACCO + (b.posto.target + 1.0) * passo).fold(0.0, f32::max))
     }
 
     pub fn dismiss_hud(&mut self) {
@@ -1095,7 +1213,6 @@ impl MotionState {
         self.chiama.set_target(if attesa.is_empty() { 0.0 } else { 1.0 });
         self.in_attesa = attesa;
 
-        let satellite = quale_satellite(data);
         let show_hud =
             !expanded && self.hud_remaining > 0.0 && self.hud_kind != TransientHudKind::None;
 
@@ -1120,23 +1237,19 @@ impl MotionState {
             (HUD_PILL_W, HUD_PILL_H)
         } else {
             let (w, h) = a_riposo;
-            // Si gonfia appena il cursore la tocca, prima di aprirsi
-            if self.cursore_dentro { (w + 12.0, h + 4.0) } else { (w, h) }
+            // Si gonfia appena il cursore la tocca, prima di aprirsi. Con una bolla accanto no: le si sposterebbe da sotto al mouse
+            if self.cursore_dentro && self.bolle.is_empty() { (w + 12.0, h + 4.0) } else { (w, h) }
         };
         if show_hud {
             self.piano = if self.righe_aperte() { a_riposo.1 } else { 0.0 };
         } else if self.hud_t.pos < 0.01 {
             self.piano = 0.0;
         }
-        let staccata = !expanded && !show_hud && !self.gioco && satellite.is_some();
-        if staccata || self.bolla.pos < 0.05 {
-            self.satellite = satellite.unwrap_or(Satellite::Notifiche);
-        }
+        self.sincronizza_bolle(data, !expanded && !show_hud && !self.gioco, (CANVAS_W - a_riposo.0) * 0.5, a_riposo.1.min(48.0) + FRA_BOLLE);
         for (s, u) in self.spie.iter_mut().zip(&data.in_uso) {
             s.set_target(if u.is_some() { 1.0 } else { 0.0 });
         }
-        self.bolla.set_target(if staccata { 1.0 } else { 0.0 });
-        self.lean.set_target(if self.cursore_dentro && !expanded {
+        self.lean.set_target(if self.cursore_dentro && !expanded && self.bolle.is_empty() {
             ((self.cursor_x.target - CANVAS_W * 0.5) * 0.035).clamp(-5.0, 5.0)
         } else {
             0.0
@@ -1274,11 +1387,16 @@ impl MotionState {
             if !freeze {
                 self.hud_remaining = (self.hud_remaining - dt).max(0.0);
                 if self.hud_remaining == 0.0 {
+                    self.finito = Some((self.hud_kind, Instant::now()));
                     self.hud_kind = TransientHudKind::None;
                 }
             }
         }
 
+        for b in &mut self.bolle {
+            b.t.step(dt);
+            b.posto.step(dt);
+        }
         for a in &mut self.attese {
             a.eta += dt;
             a.pronta += dt;
@@ -1309,7 +1427,7 @@ impl MotionState {
         }
 
         for m in [
-            &mut self.bolla, &mut self.rivela, &mut self.lean, &mut self.orologio.t, &mut self.conto.t,
+            &mut self.rivela, &mut self.lean, &mut self.orologio.t, &mut self.conto.t,
             &mut self.play, &mut self.mic_on,
         ] {
             m.step(dt);
@@ -1433,12 +1551,13 @@ impl MotionState {
     }
 
     fn forme_in_moto(&self) -> bool {
-        [&self.bolla, &self.chiama, &self.rivela, &self.lean, &self.orologio.t, &self.conto.t, &self.play, &self.mic_on]
+        [&self.chiama, &self.rivela, &self.lean, &self.orologio.t, &self.conto.t, &self.play, &self.mic_on]
             .iter()
             .any(|m| !m.is_at_rest())
             || self.interruttori.iter().chain(&self.spie).any(|m| !m.is_at_rest())
             || !self.rip_scroll.is_at_rest()
             || self.trascina
+            || self.bolle.iter().any(|b| !b.t.is_at_rest() || !b.posto.is_at_rest())
             || !self.rilascio.is_at_rest()
             || self.tessere.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
             || self.ritagli.iter().any(|t| t.eta < 0.8 || !t.x.is_at_rest())
@@ -1446,9 +1565,9 @@ impl MotionState {
             || [&self.rit_scroll, &self.proc_t, &self.per_ram, &self.ruota].iter().any(|m| !m.is_at_rest())
     }
 
-    /// La bolla di T3 gira o pulsa.
+    /// Un agente gira o pulsa nella sua bolla. Se ha finito sta fermo.
     fn bolla_viva(&self) -> bool {
-        self.satellite == Satellite::T3 && self.bolla.target > 0.5
+        self.bolle.iter().any(|b| b.t.target > 0.5 && b.agente.as_ref().is_some_and(|a| matches!(a.1, Come::Lavora | Come::Aspetta)))
     }
 
     /// Respira solo all'inizio: poi resta accesa e ferma, così un'attesa di ore non costa fotogrammi.
@@ -1541,20 +1660,36 @@ impl MotionState {
     }
 }
 
-/// Cosa merita la bolla: prima quello che scorre o che chiede qualcosa, poi il resto.
-fn quale_satellite(d: &AppData) -> Option<Satellite> {
+/// Cosa merita una bolla, in ordine: chi chiede qualcosa, quello che scorre, quello che c'è da vedere, poi il resto.
+fn satelliti(d: &AppData, posti: usize) -> Vec<Satellite> {
     let b = d.config.bolla;
-    if b.timer && d.timer.running {
-        Some(Satellite::Timer)
-    } else if b.t3 && d.t3.iter().any(|l| l.aspetta) {
-        Some(Satellite::T3)
-    } else if b.notifiche && d.notifications.unread_count > 0 {
-        Some(Satellite::Notifiche)
-    } else if b.t3 && !d.t3.is_empty() {
-        Some(Satellite::T3)
-    } else {
-        (b.ripiano && !d.ripiano.is_empty()).then_some(Satellite::File)
+    let agente = |t: &Arc<str>| Satellite::T3(t.clone());
+    let mut v: Vec<Satellite> = Vec::new();
+    if b.t3 {
+        v.extend(crate::t3::in_attesa(d).map(|l| agente(&l.thread)));
     }
+    if b.timer && d.timer.running {
+        v.push(Satellite::Timer);
+    }
+    if b.notifiche && crate::t3::da_leggere(d).next().is_some() {
+        v.push(Satellite::Notifiche);
+    }
+    if b.t3 {
+        v.extend(crate::t3::da_vedere(d).map(|f| agente(&f.lavoro.thread)));
+        v.extend(d.t3.iter().rev().filter(|l| !l.aspetta).map(|l| agente(&l.thread)));
+    }
+    if b.ripiano && !d.ripiano.is_empty() {
+        v.push(Satellite::File);
+    }
+    if v.len() > posti {
+        // Con un posto solo conta quello che c'è dentro, non quanti sono gli altri
+        let resta = v.len() + 1 - posti.max(1);
+        v.truncate(posti);
+        if posti > 1 {
+            v[posti - 1] = Satellite::Altri(resta);
+        }
+    }
+    v
 }
 
 /// Una riga sotto la pillola: chi aspetta.
@@ -1660,27 +1795,120 @@ mod tests {
         assert!(m.su.pos == 0.0 && !m.rientrata());
     }
 
-    #[test]
-    fn la_bolla_sceglie_cosa_mostrare() {
-        let mut d = AppData::default();
-        assert_eq!(quale_satellite(&d), None);
-        d.t3 = vec![crate::t3::Lavoro { thread: "a".into(), titolo: "Prova".into(), chi: "".into(), inizio: 0, aspetta: false }];
-        assert_eq!(quale_satellite(&d), Some(Satellite::T3));
-        d.notifications.unread_count = 1;
-        assert_eq!(quale_satellite(&d), Some(Satellite::Notifiche));
-        d.t3[0].aspetta = true;
-        assert_eq!(quale_satellite(&d), Some(Satellite::T3));
-        let mut m = MotionState::new();
-        for _ in 0..400 {
-            m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, &d, None, None, None, None);
-            m.step_dt(1.0 / 120.0, None, false, &d);
+    fn lavoro_di(t: &str, aspetta: bool) -> crate::t3::Lavoro {
+        crate::t3::Lavoro { thread: t.into(), titolo: t.into(), chi: "".into(), inizio: 0, aspetta }
+    }
+
+    fn passa(m: &mut MotionState, d: &AppData, fotogrammi: usize) {
+        for _ in 0..fotogrammi {
+            m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+            m.step_dt(1.0 / 120.0, None, false, d);
         }
+    }
+
+    /// Le bolle fuori: di chi sono, da che parte e in che posto.
+    fn in_fila(m: &MotionState) -> Vec<(String, i32, usize)> {
+        m.bolle.iter().filter(|b| b.t.target > 0.5).map(|b| (match &b.cosa {
+            Satellite::T3(t) => t.to_string(),
+            altro => format!("{altro:?}"),
+        }, b.lato as i32, b.posto.target as usize)).collect()
+    }
+
+    #[test]
+    fn le_bolle_scelgono_cosa_mostrare() {
+        let t3 = |t: &str| Satellite::T3(t.into());
+        let mut d = AppData::default();
+        assert!(satelliti(&d, 4).is_empty());
+        d.t3 = vec![lavoro_di("a", false)];
+        d.finite = vec![crate::t3::Finita { lavoro: lavoro_di("b", false), fine: 9, errore: false }];
+        assert_eq!(satelliti(&d, 4), [t3("b"), t3("a")]);
+        // Le notifiche normali solo se si vuole, e mai quelle di T3 Code: i suoi agenti hanno già la loro bolla
+        d.notifications.items = vec![crate::t3::elenco(&d).remove(0)];
+        d.notifications.items[0].read = false;
+        d.notifications.items[0].app_id = "posta".into();
+        assert_eq!(satelliti(&d, 4).len(), 2);
+        d.config.bolla.notifiche = true;
+        assert_eq!(satelliti(&d, 4), [Satellite::Notifiche, t3("b"), t3("a")]);
+        d.notifications.items[0].app_id = T3.into();
+        assert_eq!(satelliti(&d, 4).len(), 2);
+        // Prima chi aspetta. Se è ripartita non è più finita
+        d.t3 = vec![lavoro_di("a", false), lavoro_di("c", true), lavoro_di("b", false)];
+        assert_eq!(satelliti(&d, 4), [t3("c"), t3("b"), t3("a")]);
+        // Quelle che non ci stanno finiscono insieme nell'ultima; con un posto solo conta chi viene prima
+        assert_eq!(satelliti(&d, 2), [t3("c"), Satellite::Altri(2)]);
+        assert_eq!(satelliti(&d, 1), [t3("c")]);
+        assert!(satelliti(&d, 0).is_empty());
+        d.config.bolla.t3 = false;
+        assert_eq!(satelliti(&d, 4), [Satellite::Notifiche], "senza bolle degli agenti vale il suo avviso");
+        d.config.bolla.notifiche = false;
+        assert!(satelliti(&d, 4).is_empty());
+    }
+
+    #[test]
+    fn un_agente_finito_resta_fermo_dove_era() {
+        let (mut m, mut d) = (MotionState::new(), AppData { t3: vec![lavoro_di("a", false), lavoro_di("b", true)], ..Default::default() });
+        passa(&mut m, &d, 400);
+        assert_eq!(in_fila(&m), [("b".into(), 1, 0), ("a".into(), 1, 1)]);
         assert!(m.is_animating(&d), "la bolla gira");
         assert_eq!(m.da_saltare(&d), 2, "la luce respira");
         for _ in 0..120 * 32 {
             m.step_dt(1.0 / 120.0, None, false, &d);
         }
-        assert_eq!(m.da_saltare(&d), 11, "resta solo la bolla");
+        assert_eq!(m.da_saltare(&d), 11, "restano solo le bolle");
+        // Finiscono tutte e due: stesso posto, e da ferme non costano niente
+        let finita = |t| crate::t3::Finita { lavoro: lavoro_di(t, false), fine: 9, errore: t == "a" };
+        d.t3.clear();
+        d.finite = vec![finita("a"), finita("b")];
+        passa(&mut m, &d, 400);
+        assert_eq!(in_fila(&m), [("b".into(), 1, 0), ("a".into(), 1, 1)]);
+        assert_eq!(m.bolle.iter().map(|b| b.agente.as_ref().unwrap().1).collect::<Vec<_>>(), [Come::Finito, Come::Errore]);
+        assert!(!m.is_animating(&d));
+        d.finite.clear();
+        passa(&mut m, &d, 400);
+        assert!(m.bolle.is_empty() && !m.is_animating(&d));
+    }
+
+    #[test]
+    fn col_mouse_vicino_le_bolle_non_cambiano_posto() {
+        let (mut m, mut d) = (MotionState::new(), AppData { t3: ["c", "b", "a"].map(|t| lavoro_di(t, false)).to_vec(), ..Default::default() });
+        passa(&mut m, &d, 300);
+        assert_eq!(in_fila(&m), [("a".into(), 1, 0), ("b".into(), 1, 1), ("c".into(), 1, 2)]);
+        let larga = m.w.target;
+        m.set_cursor(500.0, 20.0, true);
+        d.t3.remove(2);
+        passa(&mut m, &d, 300);
+        assert_eq!(in_fila(&m), [("b".into(), 1, 1), ("c".into(), 1, 2)]);
+        assert_eq!((m.w.target, m.lean.target), (larga, 0.0), "la pillola non le sposta");
+        // Una nuova va nel posto libero
+        d.t3.push(lavoro_di("n", false));
+        passa(&mut m, &d, 300);
+        assert!(in_fila(&m).contains(&("n".into(), 1, 0)));
+        m.set_cursor(0.0, 0.0, false);
+        d.t3.pop();
+        passa(&mut m, &d, 300);
+        assert_eq!(in_fila(&m), [("b".into(), 1, 0), ("c".into(), 1, 1)]);
+    }
+
+    #[test]
+    fn le_bolle_stanno_sempre_dentro_lo_spazio() {
+        let mut d = AppData { t3: (0..9).map(|i| lavoro_di(&i.to_string(), i == 8)).collect(), ..Default::default() };
+        d.config.avvisa.attesa = false;
+        for musica in [false, true] {
+            d.media.playing = musica;
+            let mut m = MotionState::new();
+            passa(&mut m, &d, 500);
+            let passo = m.h.target.min(48.0) + FRA_BOLLE;
+            let mut fuori = in_fila(&m);
+            assert_eq!(fuori.len(), BOLLE_FUORI, "{musica}");
+            assert_eq!(fuori[0].0, "8");
+            assert_eq!(fuori.last().unwrap().0, "Altri(6)");
+            fuori.sort_by_key(|f| (f.1, f.2));
+            fuori.dedup_by_key(|f| (f.1, f.2));
+            assert_eq!(fuori.len(), BOLLE_FUORI, "ognuna ha il suo posto");
+            for lato in m.ingombro_bolle(passo) {
+                assert!(m.w.target * 0.5 + lato <= CANVAS_W * 0.5, "{musica} {lato}");
+            }
+        }
     }
 
     #[test]
@@ -1760,7 +1988,7 @@ mod tests {
         d.t3 = ["a", "b", "c", "d", "e"].map(|t| lavoro(t, true)).to_vec();
         passo(&mut m, &d, 20.0);
         assert_eq!((m.hud_remaining, m.attese.len()), (0.0, 0));
-        m.mostra_attese(&d);
+        m.mostra_attese(&d, None);
         passo(&mut m, &d, 0.5);
         assert_eq!((m.attese.len(), m.h.target), (5, h + 4.0 * RIGA_ATTESA));
     }
@@ -1837,7 +2065,7 @@ mod tests {
         // La prima non dice cosa vuole, la seconda sì: si apre quella, e sta in cima
         d.t3 = vec![lavoro("a"), lavoro("b"), lavoro("c")];
         d.richieste = vec![chiede("b", "uno"), chiede("c", "due")];
-        m.mostra_attese(&d);
+        m.mostra_attese(&d, None);
         passo(&mut m, &d, 0.4);
         assert_eq!(m.attese.iter().map(|a| (&*a.lavoro.thread, a.scheda.is_some())).collect::<Vec<_>>(), [("b", true), ("a", false), ("c", false)]);
         assert_eq!(m.h.target, h + 3.0 * RIGA_ATTESA + m.attese[0].scheda.as_ref().unwrap().1.alta);
@@ -1885,7 +2113,7 @@ mod tests {
                     let r = std::sync::Arc::new(r);
                     d.t3 = (0..quanti).map(|i| crate::t3::Lavoro { thread: i.to_string().into(), titolo: "t".into(), chi: "Claude".into(), inizio: 0, aspetta: true }).collect();
                     d.richieste = d.t3.iter().map(|l| (l.thread.clone(), r.clone())).collect();
-                    m.mostra_attese(&d);
+                    m.mostra_attese(&d, None);
                     for _ in 0..3 {
                         m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, &d, None, None, None, None);
                         m.step_dt(1.0 / 120.0, None, false, &d);

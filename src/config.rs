@@ -226,7 +226,11 @@ mod tests {
         let nuova = serde_json::to_value(&c).unwrap();
         for (k, v) in vecchia.as_object().unwrap() {
             assert_ne!(&partenza[k], v, "{k}: qui serve un valore diverso da quello di partenza");
-            assert_eq!(&nuova[k], v, "{k} si è perso");
+            match v.as_object() {
+                // Dentro ci possono essere voci nuove: contano quelle che c'erano
+                Some(o) => o.iter().for_each(|(k2, v)| assert_eq!(&nuova[k][k2], v, "{k}.{k2} si è perso")),
+                None => assert_eq!(&nuova[k], v, "{k} si è perso"),
+            }
         }
         assert_eq!(c.scala_pillola, 120, "prima la dimensione era una sola");
     }

@@ -10,7 +10,7 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
-use crate::animation::{HitId, MotionState};
+use crate::animation::{HitId, MotionState, FRA_BOLLE, STACCO};
 use crate::caratteri::{Caratteri, Lato};
 use crate::gpu::{Gpu, Uniformi};
 use crate::state::{ActiveTab, AlbumArt, AppData, GlassTheme, NotchStyle};
@@ -51,8 +51,6 @@ pub struct Renderer {
     hwnd: HWND,
     pub(crate) copertina: Option<Copertina>,
     icone_app: RefCell<HashMap<String, Option<ID2D1Bitmap>>>,
-    /// Il logo nella bolla: resta anche mentre si chiude, quando non aspetta più nessuno
-    pub(crate) figura_bolla: (String, &'static str),
     id_sfondo: u64,
     luma: f32,
     pub(crate) alfa: f32,
@@ -179,7 +177,6 @@ impl Renderer {
                 hwnd: HWND::default(),
                 copertina: None,
                 icone_app: Default::default(),
-                figura_bolla: Default::default(),
                 id_sfondo: 0,
                 luma: 0.15,
                 alfa: 1.0,
@@ -604,14 +601,20 @@ impl Renderer {
         k.corpo = [cx, (alto - sporge + basso) * 0.5, w * 0.5, (h + sporge) * 0.5];
         k.forma = [m.bottom_r.pos.max(8.0), if attaccato { m.ear_r.pos * 1.7 } else { 0.0 }, sporge, if fume { 1.0 } else { 0.85 }];
 
-        // Bolla satellite: nasce dentro la pillola, si allunga e si stacca
-        let bt = m.bolla.pos.clamp(0.0, 1.15);
-        let br = (h * 0.5).min(24.0) * (0.55 + 0.45 * bt.min(1.0));
-        let bx = dx - br - 6.0 + (br * 2.0 + 14.0) * bt;
+        // Bolle: nascono dentro la pillola, si allungano, si staccano e si mettono in fila
         let by = alto + h * 0.5;
-        if bt > 0.01 {
-            k.bolla = [bx, by, br, 24.0 - 19.0 * bt.min(1.0)];
+        let pieno = (h * 0.5).min(24.0);
+        let bolle: Vec<(f32, f32, f32)> = m.bolle.iter().zip(HitId::BOLLE).map(|(b, id)| {
+            let t = b.t.pos.clamp(0.0, 1.15);
+            // Sotto al mouse si gonfia appena: si capisce qual è
+            let br = pieno * (0.55 + 0.45 * t.min(1.0)) * (1.0 + 0.07 * m.hover[id as usize]);
+            let (da, a) = (-pieno * 0.55 - 6.0, STACCO + pieno + b.posto.pos * (pieno * 2.0 + FRA_BOLLE));
+            (if b.lato < 0.0 { sx - da - (a - da) * t } else { dx + da + (a - da) * t }, br, t)
+        }).collect();
+        for (b, (bx, br, bt)) in k.bolle.iter_mut().zip(&bolle) {
+            *b = [*bx, by, *br, 24.0 - 19.0 * bt.min(1.0)];
         }
+        k.misc[1] = bolle.len() as f32;
         // Collo che lega la goccia al bordo dello schermo mentre cade
         let ct = m.drop_neck_t;
         k.collo = if !attaccato && ct < 1.0 { [cx, alto + 4.0, 20.0 - 30.0 * ct.powf(0.7), 15.0] } else { [0.0, 0.0, -9.0, 0.0] };
@@ -666,20 +669,27 @@ impl Renderer {
                     self.pillola(sx + gioco, dx - gioco, alto, mezzo, m, d);
                 } else if a > 0.004 {
                     self.alfa = a;
-                    // Col mouse sulla bolla la pillola racconta di cosa si tratta
-                    let sb = if bt > 0.5 { m.hover[HitId::Bolla as usize] } else { 0.0 };
+                    // Col mouse su una bolla la pillola racconta di cosa si tratta
+                    let su = (0..bolle.len()).filter(|i| bolle[*i].2 > 0.5).max_by(|a, b| m.hover[HitId::BOLLE[*a] as usize].total_cmp(&m.hover[HitId::BOLLE[*b] as usize]));
+                    let sb = su.map_or(0.0, |i| m.hover[HitId::BOLLE[i] as usize]);
                     if sb < 0.99 {
                         self.alfa = a * (1.0 - sb);
                         self.pillola(sx, dx, alto, basso, m, d);
                     }
-                    if sb > 0.01 {
+                    if let Some(i) = su.filter(|_| sb > 0.01) {
                         self.alfa = a * sb;
-                        self.sbircia(sx, dx, alto, basso, m, d);
+                        self.sbircia(&m.bolle[i], sx, dx, alto, basso, d);
                     }
-                    if bt > 0.35 {
-                        self.alfa = a * ((bt - 0.35) / 0.5).min(1.0);
-                        self.satellite(bx, by, br, m, d);
-                        self.zona(bt > 0.8 && exp < 0.1, r(bx - br, by - br, br * 2.0, br * 2.0), HitId::Bolla);
+                    for (i, (bx, br, bt)) in bolle.iter().enumerate() {
+                        // Le più lontane passano davanti alle altre: il disegno compare quando sono quasi arrivate
+                        let da = 0.35 + 0.2 * m.bolle[i].posto.pos.clamp(0.0, 1.0);
+                        if *bt > da {
+                            self.alfa = a * ((bt - da) / (0.85 - da)).min(1.0);
+                            self.satellite(&m.bolle[i], *bx, by, *br, m, d);
+                        }
+                        // Si prende anche nel vetro attorno, fino al bordo dello schermo: in alto non serve mirare
+                        let mezzo = pieno + FRA_BOLLE * 0.5;
+                        self.zona(*bt > 0.6 && m.bolle[i].t.target > 0.5 && exp < 0.1, r(bx - mezzo, 0.0, mezzo * 2.0, by + pieno + 6.0), HitId::BOLLE[i]);
                     }
                 }
                 let a = morbido(0.40, 1.0, hud);
@@ -729,8 +739,10 @@ impl Renderer {
             right: CANVAS_W * 0.5 + tw * 0.5 + pad,
             bottom: m.top_y.target + th + pad,
         };
-        if m.bolla.target > 0.5 {
-            a.right += 8.0 + th;
+        if !aperto {
+            let [sinistra, destra] = m.ingombro_bolle(th.min(48.0) + FRA_BOLLE);
+            a.left -= sinistra;
+            a.right += destra;
         }
         self.area = a;
         self.taglia_area = if aperto { self.taglie.1 } else { self.taglie.0 };

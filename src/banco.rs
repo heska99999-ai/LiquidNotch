@@ -651,6 +651,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
         ("t3_una", false, ActiveTab::ControlCenter, None), ("t3_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_due", false, ActiveTab::ControlCenter, None), ("t3_aspetta", false, ActiveTab::ControlCenter, None), ("t3_aspetta_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("t3_aspetta_notch", false, ActiveTab::ControlCenter, None), ("t3_aspetta_aperto", true, ActiveTab::ControlCenter, None),
+        ("bolle", false, ActiveTab::ControlCenter, None), ("bolle_su", false, ActiveTab::ControlCenter, Some(HitId::Bolla1)), ("bolle_musica", false, ActiveTab::ControlCenter, None), ("bolle_tante", false, ActiveTab::ControlCenter, None), ("bolle_notch", false, ActiveTab::ControlCenter, None), ("bolle_elenco", true, ActiveTab::ControlCenter, None),
         ("t3_terminale", false, ActiveTab::ControlCenter, None), ("t3_terminale_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)),
         ("ev_finito", false, ActiveTab::ControlCenter, None), ("ev_errore", false, ActiveTab::ControlCenter, None), ("ev_aspetta", false, ActiveTab::ControlCenter, None), ("ev_aspetta_voci", false, ActiveTab::ControlCenter, None), ("ev_aspetta_musica", false, ActiveTab::ControlCenter, None), ("ev_aspetta_due", false, ActiveTab::ControlCenter, Some(HitId::Attesa1)), ("ev_aspetta_tanti", false, ActiveTab::ControlCenter, None), ("ev_aspettano", false, ActiveTab::ControlCenter, None), ("ev_aspettano_sbircia", false, ActiveTab::ControlCenter, Some(HitId::Bolla)), ("ev_aspetta_via", false, ActiveTab::ControlCenter, None), ("ev_aspetta_notch", false, ActiveTab::ControlCenter, None),
         ("ch_comando", false, ActiveTab::ControlCenter, Some(HitId::RispSi)), ("ch_lungo", false, ActiveTab::ControlCenter, Some(HitId::RispVai)), ("ch_file", false, ActiveTab::ControlCenter, Some(HitId::RispNo)), ("ch_domanda", false, ActiveTab::ControlCenter, Some(HitId::Scelta1)), ("ch_guarda", false, ActiveTab::ControlCenter, None), ("ch_tanti", false, ActiveTab::ControlCenter, None),
@@ -784,7 +785,24 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 if nome == "ch_tanti" {
                     d.t3.extend([lavoro("Tests", 9, true), lavoro("Docs", 9, true)]);
                 }
-                m.mostra_attese(&d);
+                m.mostra_attese(&d, None);
+            }
+            _ if nome.starts_with("bolle") => {
+                d.config.style = if nome == "bolle_notch" { crate::state::NotchStyle::BezelNotch } else { crate::state::NotchStyle::FloatingPill };
+                d.config.in_vista = crate::voci::di_partenza();
+                let di = |t: &str, chi: &str, aspetta| crate::t3::Lavoro { thread: t.into(), chi: chi.into(), ..lavoro(t, 754, aspetta) };
+                let finita = |t: &str, chi: &str, errore| crate::t3::Finita { lavoro: di(t, chi, false), fine: crate::t3::adesso() - 90, errore };
+                d.media.playing = matches!(nome, "bolle_musica" | "bolle_tante");
+                d.t3 = vec![di("Refactor the settings page", "Claude", false)];
+                d.finite = vec![finita("Landing page", "Gemini", false)];
+                if nome != "bolle" && nome != "bolle_su" {
+                    d.t3.push(di("Fix the checkout page", "Codex", true));
+                }
+                if nome == "bolle_tante" {
+                    d.t3.extend([di("Docs", "Claude", false), di("Tests", "Claude", false)]);
+                    d.finite.push(finita("Release", "Codex", true));
+                }
+                notif = nome == "bolle_elenco";
             }
             "t3_due" => d.t3.push(lavoro("Landing page", 42, false)),
             "t3_aspetta" => d.t3[1].aspetta = true,
@@ -805,7 +823,7 @@ fn novita(sfondo: &[u8], out: &str, mut d: AppData, mut r: Renderer) {
                 std::thread::sleep(std::time::Duration::from_millis(120));
             }
             // Anche a metà strada: apertura, espansione e scarto
-            if matches!(nome, "gruppi" | "gruppo_aperto" | "scarta" | "ev_aspetta_voci" | "ev_aspetta_via") && [8, 16, 26, 40].contains(&f) {
+            if matches!(nome, "bolle_tante" | "gruppi" | "gruppo_aperto" | "scarta" | "ev_aspetta_voci" | "ev_aspetta_via") && [8, 16, 26, 40].contains(&f) {
                 scatta_in(&r, sfondo, &format!("{out}/{nome}_{f:02}.png"));
             }
         }

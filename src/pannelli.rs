@@ -2,7 +2,7 @@
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::ID2D1GeometrySink;
 
-use crate::animation::{minuti, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, PRONTA, RIGA_ATTESA, RITAGLI};
+use crate::animation::{minuti, Bolla, Come, HitId, MotionState, Rullo, Satellite, TransientHudKind, DURATE, POSTI, PRONTA, RIGA_ATTESA, RITAGLI};
 use crate::appunti::Cosa;
 use crate::caratteri::Lato::{self, *};
 use crate::caratteri::FISSO;
@@ -337,8 +337,15 @@ impl Renderer {
         }
     }
 
-    pub(crate) fn satellite(&mut self, x: f32, y: f32, raggio: f32, m: &MotionState, d: &AppData) {
-        match m.satellite {
+    /// Il numerino in alto a destra di una bolla.
+    fn numerino(&self, x: f32, y: f32, raggio: f32, quanto: &str, c: [u8; 3]) {
+        let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
+        self.cerchio(bx, by, 7.5, col(c, 1.0));
+        self.testo(quanto, r(bx - 12.0, by - 8.0, 24.0, 16.0), 9.5, 700, Centro, inchiostro(0.95));
+    }
+
+    pub(crate) fn satellite(&mut self, b: &Bolla, x: f32, y: f32, raggio: f32, m: &MotionState, d: &AppData) {
+        match &b.cosa {
             Satellite::Timer => {
                 let q = d.timer.remaining_secs as f32 / d.timer.total_secs.max(1) as f32;
                 self.arco(x, y, raggio - 5.0, 1.0, 2.2, bianco(0.16));
@@ -346,77 +353,79 @@ impl Renderer {
                 let min = d.timer.remaining_secs.div_ceil(60);
                 self.testo(&min.to_string(), r(x - 20.0, y - 10.0, 40.0, 20.0), if min > 99 { 9.0 } else { 11.5 }, S, Centro, bianco(T1));
             }
-            Satellite::T3 => {
-                let aspetta = d.t3.iter().any(|l| l.aspetta);
-                let c = if aspetta { ARANCIO } else { ACCENTO };
-                if aspetta {
-                    // Respira finché non si risponde
-                    let p = 0.5 + 0.5 * (m.phase * 1.4).sin();
-                    self.cerchio(x, y, raggio - 1.5, col(c, 0.16 + 0.20 * p));
-                    self.arco(x, y, raggio - 3.5, 1.0, 2.6, col(c, 0.65 + 0.35 * p));
-                } else {
-                    self.arco(x, y, raggio - 4.0, 1.0, 2.4, col(c, 0.22));
-                    self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(c, 1.0)));
+            Satellite::T3(thread) => {
+                let Some((l, come)) = &b.agente else { return };
+                let c = match come {
+                    Come::Aspetta => ARANCIO,
+                    Come::Lavora => ACCENTO,
+                    Come::Finito => VERDE,
+                    Come::Errore => ROSSO,
+                };
+                match come {
+                    Come::Aspetta => {
+                        // Respira finché non si risponde
+                        let p = 0.5 + 0.5 * (m.phase * 1.4).sin();
+                        self.cerchio(x, y, raggio - 1.5, col(c, 0.16 + 0.20 * p));
+                        self.arco(x, y, raggio - 3.5, 1.0, 2.6, col(c, 0.65 + 0.35 * p));
+                        // Sull'ambra un logo arancione non si leggerebbe
+                        self.cerchio(x, y, raggio - 5.0, inchiostro(0.62));
+                    }
+                    Come::Lavora => {
+                        self.arco(x, y, raggio - 4.0, 1.0, 2.4, col(c, 0.22));
+                        self.attorno(x, y, 1.0, m.phase * 1.1, || self.arco(x, y, raggio - 4.0, 0.28, 2.4, col(c, 1.0)));
+                    }
+                    // Fermo: ha finito, e resta lì finché non lo si guarda
+                    Come::Finito | Come::Errore => {}
                 }
-                if aspetta {
-                    // Sull'ambra un logo arancione non si leggerebbe
-                    self.cerchio(x, y, raggio - 5.0, inchiostro(0.62));
-                }
-                let l = raggio * 0.98;
-                if let Some(l) = crate::t3::principale(d) {
-                    self.figura_bolla = crate::t3::figura_di(&l.chi, &l.thread);
-                }
-                let (chiave, segno) = self.figura_bolla.clone();
-                self.icona_app(&chiave, r(x - l * 0.5, y - l * 0.5, l, l), c, segno);
-                let (bx, by) = (x + raggio * 0.60, y - raggio * 0.56);
-                let quanti = if aspetta { crate::t3::in_attesa(d).count() } else { d.t3.len() };
-                let segno = if aspetta && quanti == 1 { "?".to_string() } else { quanti.to_string() };
-                if aspetta || d.t3.len() > 1 {
-                    self.cerchio(bx, by, 7.5, col(c, 1.0));
-                    self.testo(&segno, r(bx - 12.0, by - 8.0, 24.0, 16.0), 10.0, 700, Centro, inchiostro(0.95));
+                let lato = raggio * if matches!(come, Come::Finito | Come::Errore) { 1.12 } else { 0.98 };
+                let (chiave, segno) = crate::t3::figura_di(&l.chi, thread);
+                self.icona_app(&chiave, r(x - lato * 0.5, y - lato * 0.5, lato, lato), c, segno);
+                match come {
+                    Come::Aspetta => self.numerino(x, y, raggio, "?", c),
+                    Come::Finito | Come::Errore => {
+                        let (bx, by) = (x + raggio * 0.58, y - raggio * 0.54);
+                        self.cerchio(bx, by, 6.5, inchiostro(0.55));
+                        self.cerchio(bx, by, 4.6, col(c, 1.0));
+                    }
+                    Come::Lavora => {}
                 }
             }
+            Satellite::Altri(n) => self.testo(&format!("+{n}"), r(x - 20.0, y - 10.0, 40.0, 20.0), 12.5, S, Centro, bianco(T1)),
             Satellite::File => {
                 self.icona("tray", x, y, raggio * 1.05, bianco(T1));
-                let (bx, by) = (x + raggio * 0.56, y - raggio * 0.50);
-                self.cerchio(bx, by, 7.5, col(ACCENTO, 1.0));
-                self.testo(&d.ripiano.len().to_string(), r(bx - 12.0, by - 8.0, 24.0, 16.0), 9.5, 700, Centro, inchiostro(0.95));
+                self.numerino(x, y, raggio, &d.ripiano.len().to_string(), ACCENTO);
             }
             Satellite::Notifiche => {
-                let n = d.notifications.unread_count;
-                if let Some(a) = d.notifications.items.first() {
-                    let l = raggio * 1.24;
-                    self.icona_app(&a.app_id, r(x - l * 0.5, y - l * 0.5, l, l), a.app_accent_rgb, simbolo_app(&a.app_name));
-                } else {
-                    self.attorno(x, y - 5.0, 1.0, m.bell_swing_angle(), || self.icona("bell+", x, y, raggio * 0.9, bianco(T1)));
-                }
+                let mut nuove = crate::t3::da_leggere(d);
+                let Some(a) = nuove.next() else { return };
+                let n = nuove.count() + 1;
+                let l = raggio * 1.24;
+                self.icona_app(&a.app_id, r(x - l * 0.5, y - l * 0.5, l, l), a.app_accent_rgb, simbolo_app(&a.app_name));
                 if n > 1 {
-                    let (bx, by) = (x + raggio * 0.56, y - raggio * 0.50);
-                    self.cerchio(bx, by, 7.5, col(ACCENTO, 1.0));
-                    let t = if n > 9 { "9+".into() } else { n.to_string() };
-                    self.testo(&t, r(bx - 12.0, by - 8.0, 24.0, 16.0), 9.5, 700, Centro, inchiostro(0.95));
+                    self.numerino(x, y, raggio, &if n > 9 { "9+".into() } else { n.to_string() }, ACCENTO);
                 }
             }
         }
     }
 
-    /// Al posto della pillola mentre il mouse è sulla bolla: di cosa si tratta e cosa succede con un clic.
-    pub(crate) fn sbircia(&self, sx: f32, dx: f32, alto: f32, basso: f32, m: &MotionState, d: &AppData) {
-        let (mut titolo, dopo) = match m.satellite {
-            Satellite::T3 => {
-                let Some(l) = crate::t3::principale(d) else { return };
-                let aspettano = crate::t3::in_attesa(d).count();
-                if aspettano > 1 {
-                    (tf("{} agenti aspettano te", &[&aspettano]), String::new())
-                } else {
-                    let t = if d.t3.len() > 1 && !l.aspetta { tf("{} conversazioni al lavoro", &[&d.t3.len()]) } else { l.titolo.to_string() };
-                    (t, if l.aspetta { tr("aspetta te").into() } else { crate::t3::durata(crate::t3::adesso() - l.inizio) })
-                }
+    /// Al posto della pillola mentre il mouse è su una bolla: di cosa si tratta e cosa succede con un clic.
+    pub(crate) fn sbircia(&self, b: &Bolla, sx: f32, dx: f32, alto: f32, basso: f32, d: &AppData) {
+        let (mut titolo, dopo) = match &b.cosa {
+            Satellite::T3(_) => {
+                let Some((l, come)) = &b.agente else { return };
+                let dopo = match come {
+                    Come::Aspetta => tr("aspetta te").into(),
+                    Come::Lavora => crate::t3::durata(crate::t3::adesso() - l.inizio),
+                    Come::Finito => tr("ha finito").into(),
+                    Come::Errore => tr("errore").into(),
+                };
+                (l.titolo.to_string(), dopo)
             }
+            Satellite::Altri(n) => (tf("Altre {} cose in corso", &[n]), String::new()),
             Satellite::Timer => ("Timer".to_string(), format!("{}:{:02}", d.timer.remaining_secs / 60, d.timer.remaining_secs % 60)),
             Satellite::File => (if d.ripiano.len() == 1 { d.ripiano[0].nome.clone() } else { tf("{} file sul ripiano", &[&d.ripiano.len()]) }, String::new()),
             Satellite::Notifiche => {
-                let nuove: Vec<_> = d.notifications.items.iter().filter(|n| !n.read).collect();
+                let nuove: Vec<_> = crate::t3::da_leggere(d).collect();
                 match nuove.as_slice() {
                     [n] => (format!("{} · {}", n.title, n.body.replace('\n', " ")), String::new()),
                     // Tutte dalla stessa app: lo dice
@@ -425,13 +434,14 @@ impl Renderer {
                 }
             }
         };
-        if m.satellite == Satellite::T3 && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 && crate::t3::principale(d).is_some_and(|l| crate::attese::e_di_qui(&l.thread) && *l.titolo == *titolo) {
+        let agente = b.agente.as_ref().filter(|_| matches!(b.cosa, Satellite::T3(_)));
+        if self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 && agente.is_some_and(|a| crate::attese::e_di_qui(&a.0.thread)) {
             titolo = crate::attese::in_breve(&titolo).to_string();
         }
         let mut w = if dopo.is_empty() { 0.0 } else { self.car.larghezza(&dopo, 12.0, S) + 12.0 };
-        // Che aspetta lo dicono già la luce e il punto interrogativo: se manca lo spazio, conta di più il nome
-        let aspetta = m.satellite == Satellite::T3 && crate::t3::principale(d).is_some_and(|l| l.aspetta);
-        let dopo = if aspetta && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 - w { String::new() } else { dopo };
+        // Come sta lo dice già la bolla: se manca lo spazio, conta di più il nome
+        let detto = agente.is_some_and(|a| a.1 != Come::Lavora);
+        let dopo = if detto && self.car.larghezza(&titolo, 13.0, S) > dx - sx - 33.0 - w { String::new() } else { dopo };
         if dopo.is_empty() {
             w = 0.0;
         }
@@ -457,7 +467,7 @@ impl Renderer {
         match m.hud_visto {
             TransientHudKind::Notification => {
                 let Some(n) = m.popup_notif.clone() else { return };
-                self.zona(ok, r(sx, alto, dx - sx, h), HitId::NotifPopupOpen);
+                self.zona(ok, r(sx - 2.0, 0.0, dx - sx + 4.0, basso + 4.0), HitId::NotifPopupOpen);
                 // L'icona salta fuori, poi arriva il testo
                 let t = m.hud_eta;
                 let k = balzo(t - 0.06).max(0.01);
@@ -628,7 +638,7 @@ impl Renderer {
     fn evento(&mut self, sx: f32, dx: f32, alto: f32, basso: f32, ok: bool, m: &MotionState, d: &AppData) {
         let Some(ev) = m.evento.clone() else { return };
         let (cy, t) = ((alto + basso) * 0.5, m.hud_eta);
-        self.zona(ok, r(sx, alto, dx - sx, basso - alto), HitId::Avviso);
+        self.zona(ok, r(sx - 2.0, 0.0, dx - sx + 4.0, basso + 4.0), HitId::Avviso);
         let tinta = ev.tipo.tinta().unwrap_or(m.current_accent());
         let breve = ev.tipo.breve();
         let raggio = if breve { 11.0 } else { 18.0 };
