@@ -78,6 +78,7 @@ pub fn set_capture_exclusion(hwnd: HWND, exclude: bool) -> bool {
 // Pure image processing (unit-tested)
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 pub struct Processed {
     pub width: u32,
     pub height: u32,
@@ -86,6 +87,24 @@ pub struct Processed {
     pub sharp_h: u32,
     pub sharp_bgra: Vec<u8>,
     pub avg_luma: f32,
+}
+
+impl Processed {
+    /// Le righe di `sopra` prendono il posto delle prime di questa; sotto resta quello che c'era.
+    fn cambia_sopra(&mut self, sopra: &Processed) {
+        self.bgra_premul[..sopra.bgra_premul.len()].copy_from_slice(&sopra.bgra_premul);
+        self.sharp_bgra[..sopra.sharp_bgra.len()].copy_from_slice(&sopra.sharp_bgra);
+        // La luminosità è di tutta la zona, come quando la si lavora per intero
+        let somma: f64 = self.bgra_premul.chunks_exact(4).map(|p| 0.0722 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.2126 * p[2] as f64).sum();
+        self.avg_luma = (somma / ((self.width * self.height) as f64 * 255.0)).clamp(0.0, 1.0) as f32;
+    }
+}
+
+/// Quante righe lavorare quando se ne vedono `utile`. Un po' più in là perché la sfocatura pesca anche sotto, e a passi
+/// di otto perché le immagini rimpicciolite combacino. `None` = tutte.
+fn righe_da_lavorare(utile: i32, alta: u32) -> Option<u32> {
+    let n = (utile.max(0) as u32 + 16).next_multiple_of(8);
+    (utile > 0 && n < alta).then_some(n)
 }
 
 /// Detects the Windows 11 DWM `WDA_EXCLUDEFROMCAPTURE` corruption bug (typically triggered after a
@@ -350,6 +369,8 @@ struct Session {
     arretrato: bool,
     /// Impronta degli ultimi pixel lavorati
     impronta: Option<u64>,
+    /// L'ultimo vetro, intero: da chiusi se ne rifà solo la parte in vista
+    ultimo: Option<Processed>,
 }
 
 enum Acquire {
@@ -423,6 +444,7 @@ fn create_session(region: (i32, i32, u32, u32)) -> Option<Session> {
             move_buf: Vec::with_capacity(16),
             first: true,
             arretrato: false,
+            ultimo: None,
                 impronta: None,
         })
     }
@@ -731,10 +753,13 @@ impl Session {
             let in_r = (cr - el) as u32;
             let in_b = (cb - et) as u32;
 
+            let quante = righe_da_lavorare(ALTEZZA_UTILE.load(Ordering::Relaxed), region.3).filter(|_| self.ultimo.is_some());
+            // All'apertura il resto si rilegge dalla copia
+            self.arretrato = quante.is_some();
             let out = if detect_dwm_blackbox(slice, pitch, ew, eh, in_l, in_t, in_r, in_b) {
                 self.impronta = None;
                 ReadResult::BlackBoxed
-            } else if self.gia_visti(slice, pitch, ew as usize * 4, region) {
+            } else if self.gia_visti(&slice[..pitch * quante.map_or(eh, |n| (in_t + n).min(eh)) as usize], pitch, ew as usize * 4, region) {
                 // Si è mosso solo il notch: sfocare di nuovo gli stessi pixel sarebbe lavoro buttato
                 ReadResult::Rimandato
             } else {
@@ -747,11 +772,19 @@ impl Session {
                     cl - l,
                     ct - t,
                     region.2,
-                    region.3,
+                    quante.unwrap_or(region.3),
                     BACKDROP_SCALE,
                     BLUR_SIGMA_PX,
                     SATURATION,
                 );
+                let processed = match (quante, self.ultimo.take()) {
+                    (Some(_), Some(mut tutto)) => {
+                        tutto.cambia_sopra(&processed);
+                        tutto
+                    }
+                    _ => processed,
+                };
+                self.ultimo = Some(processed.clone());
                 ReadResult::Ok(processed)
             };
             self.ctx.Unmap(&stg, 0);
@@ -760,7 +793,7 @@ impl Session {
     }
 
     fn gia_visti(&mut self, px: &[u8], pitch: usize, riga: usize, region: (i32, i32, u32, u32)) -> bool {
-        let nuova = Some(impronta(px, pitch, riga) ^ ((region.0 as u32 as u64) << 32 | region.1 as u32 as u64));
+        let nuova = Some(impronta(px, pitch, riga) ^ (px.len() as u64).rotate_left(17) ^ ((region.0 as u32 as u64) << 32 | region.1 as u32 as u64));
         std::mem::replace(&mut self.impronta, nuova) == nuova
     }
 }
@@ -1079,6 +1112,26 @@ mod tests {
             assert_ne!(impronta(&px, pitch, riga), prima, "{i}");
             px[i] ^= 1;
         }
+    }
+
+    #[test]
+    fn da_chiusi_si_rifa_solo_la_parte_in_vista() {
+        assert_eq!([(0, 270), (87, 270), (88, 270), (260, 270), (-3, 270)].map(|(u, a)| righe_da_lavorare(u, a)), [None, Some(104), Some(104), None, None]);
+        let (w, h, n) = (160u32, 200u32, righe_da_lavorare(80, 200).unwrap());
+        let quadro = |seme: u32| -> Vec<u8> { (0..w * h).flat_map(|i| { let v = ((i / 7 + i / w * 13) * seme % 251) as u8; [v, v / 2, 255 - v, 255] }).collect() };
+        let fai = |px: &[u8], alta| process_backdrop(px, (w * 4) as usize, w, h, 0, 0, w, alta, 4, 16.0, 1.35);
+        let (prima, dopo) = (fai(&quadro(3), h), fai(&quadro(5), h));
+        let mut misto = prima.clone();
+        misto.cambia_sopra(&fai(&quadro(5), n));
+        assert_eq!((misto.bgra_premul.len(), misto.sharp_bgra.len()), (dopo.bgra_premul.len(), dopo.sharp_bgra.len()));
+        // Nitida: identica fin dove si è lavorato, e sotto quella di prima
+        let riga = (w / 2 * 4) as usize;
+        assert_eq!(misto.sharp_bgra[..riga * n as usize / 2], dopo.sharp_bgra[..riga * n as usize / 2]);
+        assert_eq!(misto.sharp_bgra[riga * n as usize / 2..], prima.sharp_bgra[riga * n as usize / 2..]);
+        // Sfocata: nella parte che si vede (48 righe sopra a `utile`) non si nota differenza
+        let riga = (w / 4 * 4) as usize;
+        let scarto = misto.bgra_premul[..riga * (80 - 48) / 4].iter().zip(&dopo.bgra_premul).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+        assert!(scarto <= 1, "{scarto}");
     }
 
     #[test]

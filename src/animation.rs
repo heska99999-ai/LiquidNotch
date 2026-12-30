@@ -1452,7 +1452,7 @@ impl MotionState {
     /// Quanti aggiornamenti del monitor si possono saltare. Se si muovono solo barre della musica, conto alla
     /// rovescia, microfono o la luce di chi aspetta ne basta uno su tre; per la sola bolla di T3, che gira per ore, uno su dodici.
     pub fn da_saltare(&self, data: &AppData) -> u8 {
-        if !self.solo_ambiente(data) {
+        if !self.solo_ambiente() {
             0
         } else if self.respira() || data.media.playing || data.timer.running || data.audio.peak > 0.025 || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03) {
             2
@@ -1461,13 +1461,9 @@ impl MotionState {
         }
     }
 
-    fn solo_ambiente(&self, data: &AppData) -> bool {
-        let mut fermo = data.clone();
-        fermo.media.playing = false;
-        fermo.timer.running = false;
-        fermo.audio.peak = 0.0;
-        fermo.mic.peak = 0.0;
-        self.hud_remaining <= 0.0 && !self.si_muove(&fermo)
+    fn solo_ambiente(&self) -> bool {
+        // Senza copiare i dati: succede a ogni fotogramma
+        self.hud_remaining <= 0.0 && !self.forme_o_effetti()
     }
 
     pub fn is_animating(&self, data: &AppData) -> bool {
@@ -1475,11 +1471,16 @@ impl MotionState {
     }
 
     fn si_muove(&self, data: &AppData) -> bool {
-        if data.media.playing
+        data.media.playing
             || data.timer.running
             || data.audio.peak > 0.025
             || (data.mic.available && !data.mic.muted && data.mic.peak > 0.03)
-            || self.hud_remaining > 0.0
+            || self.forme_o_effetti()
+    }
+
+    /// Tutto quello che si muove, tolto ciò che va avanti da solo per ore.
+    fn forme_o_effetti(&self) -> bool {
+        if self.hud_remaining > 0.0
             || self.di_t3.is_some()
             || self.backdrop_fade < 0.999
             || self.notif_wave_t < 0.999

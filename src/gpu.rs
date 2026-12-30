@@ -82,7 +82,11 @@ pub struct Gpu {
     ps: Option<ID3D11PixelShader>,
     cb: Option<ID3D11Buffer>,
     lin: Option<ID3D11SamplerState>,
+    /// Disegna solo dentro a un rettangolo
+    taglio: Option<ID3D11RasterizerState>,
     sfondi: [Srv; 4],
+    /// Quanto sono grandi le immagini negli `sfondi`
+    misure: [u32; 4],
     schermo: Option<Schermo>,
     w: u32,
     h: u32,
@@ -182,6 +186,11 @@ impl Gpu {
                 },
                 None, Some(&mut cb),
             )?;
+            let mut taglio = None;
+            let _ = dev.CreateRasterizerState(
+                &D3D11_RASTERIZER_DESC { FillMode: D3D11_FILL_SOLID, CullMode: D3D11_CULL_NONE, DepthClipEnable: true.into(), ScissorEnable: true.into(), ..Default::default() },
+                Some(&mut taglio),
+            );
             dev.CreateSamplerState(
                 &D3D11_SAMPLER_DESC {
                     Filter: D3D11_FILTER_MIN_MAG_MIP_LINEAR,
@@ -194,7 +203,7 @@ impl Gpu {
                 Some(&mut lin),
             )?;
             Ok(Self {
-                dev, ctx, dc, tele, finale, finale_rtv, vs, ps, cb, lin,
+                dev, ctx, dc, tele, finale, finale_rtv, vs, ps, cb, lin, taglio, misure: Default::default(),
                 sfondi: [None, None, None, None],
                 schermo: None,
                 w, h,
@@ -257,13 +266,30 @@ impl Gpu {
         }
     }
 
+    fn riscrivi(&self, i: usize, (px, w, _): (&[u8], u32, u32)) -> bool {
+        unsafe {
+            let Some(t) = self.sfondi[i].as_ref().and_then(|s| s.GetResource().ok()) else { return false };
+            self.ctx.UpdateSubresource(&t, 0, None, px.as_ptr() as *const c_void, w * 4, 0);
+            true
+        }
+    }
+
     /// Nuovo fotogramma del desktop dietro al notch; il precedente resta per la dissolvenza.
     pub fn nuovo_sfondo(&mut self, soft: (&[u8], u32, u32), sharp: (&[u8], u32, u32)) {
+        // Con un video dietro ne arrivano trenta al secondo: si riscrive la coppia più vecchia invece di rifarla
+        let misure = [soft.1, soft.2, sharp.1, sharp.2];
+        let intere = [soft, sharp].iter().all(|x| x.0.len() >= (x.1 * x.2 * 4) as usize);
+        if self.misure == misure && intere && self.sfondi[0] != self.sfondi[2] && self.riscrivi(2, soft) && self.riscrivi(3, sharp) {
+            self.sfondi.swap(0, 2);
+            self.sfondi.swap(1, 3);
+            return;
+        }
         let a = self.carica(soft.0, soft.1, soft.2);
         let b = self.carica(sharp.0, sharp.1, sharp.2);
         if a.is_none() || b.is_none() {
             return;
         }
+        self.misure = misure;
         let vecchi = (self.sfondi[0].take(), self.sfondi[1].take());
         self.sfondi = [a.clone(), b.clone(), vecchi.0.or(a), vecchi.1.or(b)];
     }
@@ -277,7 +303,10 @@ impl Gpu {
             c.OMSetRenderTargets(Some(&[self.finale_rtv.clone()]), None);
             c.OMSetBlendState(None, None, u32::MAX);
             c.OMSetDepthStencilState(None, 0);
-            c.RSSetState(None);
+            // Sotto alle righe che si copiano è lavoro che nessuno vede
+            let tagliate = self.schermo.as_ref().filter(|_| self.taglio.is_some()).map(|sc| righe.clamp(1, self.h).max(sc.righe));
+            c.RSSetState(self.taglio.as_ref().filter(|_| tagliate.is_some()));
+            c.RSSetScissorRects(Some(&[RECT { left: 0, top: 0, right: self.w as i32, bottom: tagliate.unwrap_or(self.h) as i32 }]));
             c.RSSetViewports(Some(&[D3D11_VIEWPORT {
                 Width: self.w as f32,
                 Height: self.h as f32,
