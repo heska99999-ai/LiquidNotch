@@ -558,7 +558,16 @@ extern "system" {
 }
 
 fn send_win_combo(key: u16) {
-    let mk = |vk: u16, up: bool| INPUT {
+    manda_tasti(&[(VK_LWIN.0, false), (key, false), (key, true), (VK_LWIN.0, true)]);
+}
+
+/// Un tasto che non esiste su nessuna tastiera.
+pub fn tasto_a_vuoto() {
+    manda_tasti(&[(0xE8, false), (0xE8, true)]);
+}
+
+fn manda_tasti(tasti: &[(u16, bool)]) {
+    let mk = |&(vk, up): &(u16, bool)| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
@@ -568,7 +577,7 @@ fn send_win_combo(key: u16) {
             },
         },
     };
-    let inputs = [mk(VK_LWIN.0, false), mk(key, false), mk(key, true), mk(VK_LWIN.0, true)];
+    let inputs: Vec<INPUT> = tasti.iter().map(mk).collect();
     unsafe {
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }

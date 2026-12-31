@@ -65,7 +65,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, VK_BACK, VK_CONTROL, VK_ESCAPE, VK_RETURN, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, GetWindowLongW, IsWindow, IsWindowVisible, IsZoomed, GWL_STYLE, WS_CAPTION, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
+    AllowSetForegroundWindow, GetWindowLongW, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, IsZoomed, GWL_STYLE, WS_CAPTION, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
     GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW, SetForegroundWindow, WM_CHAR, WM_KEYDOWN, WM_KILLFOCUS,
     SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_TRANSPARENT, LoadCursorW, PostQuitMessage,
     RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
@@ -99,6 +99,8 @@ const WM_FINESTRA: u32 = WM_APP + 5;
 const WM_ESCI: u32 = WM_APP + 6;
 /// Si scrive nel timer: 0 = prende la tastiera, 1 = la restituisce a chi l'aveva
 const WM_SCRIVI: u32 = WM_APP + 7;
+/// Il mouse è arrivato sul notch con Start aperto sopra a un gioco: vedi `tieni_il_posto`
+const WM_TIENI: u32 = WM_APP + 8;
 const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
 
 const TIMER_TICK: usize = 2;
@@ -497,6 +499,8 @@ struct UiState {
     in_gioco: bool,
     /// Lo si è fatto scendere sopra a un gioco o a un video: intanto vale come se non ci fosse, poi torna su
     chiamato: Option<Chiamato>,
+    /// L'ultima finestra a schermo intero vista davanti, finché resta lì sotto: col tasto Windows si apre Start e il gioco è ancora dietro
+    sotto: Option<HWND>,
     /// Da quanti giri il mouse spinge contro il bordo. `u8::MAX`: appena mandato via, deve prima andarsene
     spinge: u8,
     fullscreen_hidden: bool,
@@ -549,22 +553,32 @@ fn sul_nostro_schermo() -> bool {
 }
 
 fn is_foreground_fullscreen(self_hwnd: HWND) -> bool {
+    let fg = unsafe { GetForegroundWindow() };
+    fg != self_hwnd && copre_lo_schermo(fg)
+}
+
+fn classe(h: HWND) -> String {
+    let mut c = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut c) };
+    String::from_utf16_lossy(&c[..n.max(0) as usize])
+}
+
+/// Start, la barra e simili: si aprono sopra a quello che si sta usando e poi ci si torna. Un programma vero no.
+fn di_passaggio(h: HWND) -> bool {
     unsafe {
-        let fg = GetForegroundWindow();
-        if fg.0.is_null() || fg == self_hwnd {
+        h.0.is_null()
+            || GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0
+            || matches!(classe(h).as_str(), "Windows.UI.Core.CoreWindow" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow")
+    }
+}
+
+fn copre_lo_schermo(fg: HWND) -> bool {
+    unsafe {
+        if fg.0.is_null() {
             return false;
         }
-        let mut cls = [0u16; 64];
-        let len = GetClassNameW(fg, &mut cls);
-        if len > 0 {
-            let name = String::from_utf16_lossy(&cls[..len as usize]);
-            if name == "Progman"
-                || name == "WorkerW"
-                || name == "Shell_TrayWnd"
-                || name == "XamlExplorerHostIslandWindow"
-            {
-                return false;
-            }
+        if matches!(classe(fg).as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "XamlExplorerHostIslandWindow") {
+            return false;
         }
         let mut wr = RECT::default();
         if GetWindowRect(fg, &mut wr).is_err() {
@@ -895,6 +909,14 @@ impl UiState {
         self.motion.scendi();
         self.motion.reset_clock();
         self.ensure_anim_timer();
+    }
+
+    /// Col tasto Windows il gioco lascia il mouse e il notch si vede. Ma al primo clic Start si chiude, il gioco torna davanti e se lo
+    /// riprende: appena ci si va sopra il posto lo prende il notch, e lo ridà quando si è finito.
+    fn da_tenere(&self) -> bool {
+        let p = cursore();
+        let sopra = p.x >= self.area.left && p.x < self.area.right && p.y >= self.area.top && p.y < self.area.bottom;
+        sopra && self.sotto.is_some() && self.chiamato.is_none() && !self.in_gioco && !self.user_hidden && di_passaggio(unsafe { GetForegroundWindow() })
     }
 
     /// Lo si sta ancora usando? Conta i giri in cui non lo tocca nessuno.
@@ -1430,6 +1452,23 @@ fn firma(d: &state::AppData, aperto: bool) -> String {
     )
 }
 
+/// Vedi `UiState::da_tenere`.
+unsafe fn tieni_il_posto(hwnd: HWND) {
+    let mut sopra = None;
+    con_ui(|ui| sopra = ui.sotto.filter(|_| ui.da_tenere()));
+    let Some(sopra) = sopra else { return };
+    let _ = SetForegroundWindow(hwnd);
+    if GetForegroundWindow() != hwnd {
+        // Windows lo concede solo a chi ha appena ricevuto o mandato un tasto: questo non vuol dire niente per nessuno
+        monitors::tasto_a_vuoto();
+        let _ = SetForegroundWindow(hwnd);
+    }
+    if GetForegroundWindow() == hwnd {
+        let _ = SetFocus(hwnd);
+        con_ui(|ui| ui.chiamato = Some(Chiamato { sopra, preso: true, fermo: 0, basta: false }));
+    }
+}
+
 fn con_ui(f: impl FnOnce(&mut UiState)) {
     UI.with(|c| {
         if let Some(ui) = c.try_borrow_mut().ok().as_mut().and_then(|g| g.as_mut()) {
@@ -1537,6 +1576,9 @@ unsafe fn wnd_proc_inner(
                             if !ui.cursor_inside {
                                 ui.cursor_inside = true;
                                 ui.scorda_bolla();
+                                if ui.da_tenere() {
+                                    let _ = PostMessageW(hwnd, WM_TIENI, WPARAM(0), LPARAM(0));
+                                }
                             }
                         } else if ui.cursor_inside {
                             ui.cursor_inside = false;
@@ -2259,6 +2301,10 @@ unsafe fn wnd_proc_inner(
             applica(hwnd);
             LRESULT(0)
         }
+        WM_TIENI => {
+            tieni_il_posto(hwnd);
+            LRESULT(0)
+        }
         WM_FINESTRA => {
             apri_impostazioni(if wparam.0 == 1 { finestra::INFORMAZIONI } else { finestra::GENERALE });
             LRESULT(0)
@@ -2405,6 +2451,7 @@ unsafe fn wnd_proc_inner(
                     let mut segui = false;
                     let mut ridai: Option<Option<HWND>> = None;
                     let mut tasti = None;
+                    let mut tieni = false;
                     UI.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(ui) = guard.as_mut() {
@@ -2436,6 +2483,12 @@ unsafe fn wnd_proc_inner(
                                     (ui.altrove, segui) = (0, true);
                                 }
                                 let davanti = hide_fs_cfg && is_foreground_fullscreen(hwnd) && sul_nostro_schermo();
+                                if davanti {
+                                    ui.sotto = Some(GetForegroundWindow());
+                                } else if ui.sotto.is_some_and(|h| !hide_fs_cfg || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || !copre_lo_schermo(h)) {
+                                    ui.sotto = None;
+                                }
+                                tieni = ui.da_tenere();
                                 // Chiamato: finché lo si usa è come se lì sotto non ci fosse niente
                                 let resta = ui.chiamato.as_ref().is_some_and(|c| davanti || hide_fs_cfg && GetForegroundWindow() == hwnd && IsWindow(c.sopra).as_bool());
                                 if !resta {
@@ -2547,6 +2600,9 @@ unsafe fn wnd_proc_inner(
                             }
                         }
                     });
+                    if tieni {
+                        tieni_il_posto(hwnd);
+                    }
                     if let Some(quale) = tasti {
                         thread_local!(static PRESA: std::cell::Cell<u8> = const { std::cell::Cell::new(0) });
                         if PRESA.replace(quale) != quale {
@@ -2796,6 +2852,7 @@ fn main() {
                 user_hidden: false,
                 in_gioco: false,
                 chiamato: None,
+                sotto: None,
                 spinge: 0,
                 fullscreen_hidden: false,
                 anim_timer_on: false,
