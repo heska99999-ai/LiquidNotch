@@ -788,7 +788,7 @@ impl MotionState {
         self.last_tick = Instant::now();
     }
 
-    fn righe_aperte(&self) -> bool {
+    pub fn righe_aperte(&self) -> bool {
         self.hud_kind == TransientHudKind::Evento && self.evento.as_ref().is_some_and(|e| e.tipo == Tipo::T3Aspetta)
     }
 
@@ -923,9 +923,22 @@ impl MotionState {
         self.su.snap(if gioco { 1.0 } else { 0.0 });
     }
 
+    /// Chiamato mentre era nascosto: scende e si usa come sempre.
+    pub fn scendi(&mut self) {
+        self.gioco = false;
+    }
+
+    /// Finito di usarlo: torna su da dove si trova.
+    pub fn risali(&mut self) {
+        self.gioco = true;
+        self.dismiss_hud();
+        self.coda.clear();
+        self.ripreso = false;
+    }
+
     /// In gioco e senza niente da dire: la finestra si può togliere.
     pub fn rientrata(&self) -> bool {
-        self.gioco && self.hud_remaining <= 0.0 && self.su.target > 0.5 && self.su.pos > 0.98
+        self.gioco && self.hud_remaining <= 0.0 && self.su.target > 0.5 && self.su.pos > 0.98 && self.expand_t.pos < 0.05
     }
 
     fn mostra_banner(&mut self, n: NotificationItem, expanded: bool, fattore: f32) {
@@ -1945,6 +1958,14 @@ mod tests {
         passo(&mut m, &d, 120);
         assert!(!m.rientrata() && m.su.pos < 0.05);
         passo(&mut m, &d, 120 * 8);
+        assert!(m.rientrata());
+        // Chiamato apposta scende e resta; mandato via torna su
+        m.scendi();
+        passo(&mut m, &d, 120 * 3);
+        assert!(m.su.pos < 0.05 && !m.rientrata());
+        m.risali();
+        assert!(!m.rientrata(), "risale, non sparisce di colpo");
+        passo(&mut m, &d, 120 * 2);
         assert!(m.rientrata());
         // Finito il gioco è già al suo posto
         m.cambia_gioco(false);

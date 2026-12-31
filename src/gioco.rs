@@ -1,5 +1,6 @@
 //! Riepilogo di fine partita e allarme per le temperature.
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, PCWSTR};
@@ -12,6 +13,9 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 use crate::eventi::{annuncia, largo, sottochiavi, testo_registro, Tipo};
 use crate::lingua::{gradi, tf, tr};
 use crate::state::SharedData;
+
+/// Quello a schermo intero è un gioco, non un video o un browser. Finché non si sa, si fa conto di sì.
+pub static E_UN_GIOCO: AtomicBool = AtomicBool::new(true);
 
 /// Sotto questa durata è stato solo un avvio.
 const MINIMO: Duration = Duration::from_secs(180);
@@ -143,8 +147,9 @@ impl Allarme {
 pub fn avvia(data: SharedData) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(5));
-        let mut noti = riconosciuti();
+        let mut noti;
         let mut ultimo = String::new();
+        let mut si = true;
         let mut partita: Option<Partita> = None;
         let mut allarmi = [Allarme::default(), Allarme::default()];
         loop {
@@ -166,6 +171,21 @@ pub fn avvia(data: SharedData) {
                 }
             }
 
+            let davanti = if intero { in_primo_piano() } else { None };
+            if intero {
+                match &davanti {
+                    Some((_, p)) if *p != ultimo => {
+                        noti = riconosciuti();
+                        ultimo = p.clone();
+                        si = e_un_gioco(p, &noti);
+                    }
+                    // Non si lascia guardare: lo fanno quasi solo i giochi protetti
+                    None => (ultimo, si) = (String::new(), true),
+                    _ => {}
+                }
+                E_UN_GIOCO.store(si, Ordering::Relaxed);
+            }
+
             if let Some(p) = &mut partita {
                 p.gpu = p.gpu.max(gpu);
                 p.cpu = p.cpu.max(cpu);
@@ -176,16 +196,8 @@ pub fn avvia(data: SharedData) {
                     }
                     partita = None;
                 }
-            } else if intero && cfg.partite {
-                if let Some((pid, percorso)) = in_primo_piano() {
-                    if percorso != ultimo {
-                        noti = riconosciuti();
-                        ultimo = percorso.clone();
-                    }
-                    if e_un_gioco(&percorso, &noti) {
-                        partita = Some(Partita { pid, percorso, inizio: Instant::now(), gpu, cpu });
-                    }
-                }
+            } else if let Some((pid, percorso)) = davanti.filter(|_| si && cfg.partite) {
+                partita = Some(Partita { pid, percorso, inizio: Instant::now(), gpu, cpu });
             }
         }
     });

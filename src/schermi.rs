@@ -13,7 +13,8 @@ use windows::Win32::Graphics::Gdi::{
     MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::WindowsAndMessaging::{GetClipCursor, GetCursorInfo, GetCursorPos, CURSORINFO, CURSOR_SHOWING};
 
 /// Nelle impostazioni: vuoto = principale, questo = segue il mouse, altrimenti il nome che Windows dà allo schermo.
 pub const MOUSE: &str = "mouse";
@@ -144,6 +145,37 @@ pub fn lo_cerca() -> bool {
     }
 }
 
+/// Il mouse spinge contro il bordo, dove starebbe il notch, e non sta trascinando niente. Se il puntatore è nascosto non lo sta usando nessuno.
+pub fn lo_chiama() -> bool {
+    let mut c = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let premuto = [VK_LBUTTON, VK_RBUTTON].iter().any(|t| GetAsyncKeyState(t.0 as i32) < 0);
+        !premuto && GetCursorInfo(&mut c).is_ok() && c.flags.0 & CURSOR_SHOWING.0 != 0
+            && GetMonitorInfoW(attuale(), &mut i).as_bool()
+            && c.ptScreenPos.y < i.rcMonitor.top + 3
+            && al_posto_del_notch(c.ptScreenPos, i.rcMonitor, dpi_attuale())
+    }
+}
+
+/// Un gioco si tiene il puntatore: nascosto, o chiuso in una zona da cui al notch non si arriva.
+pub fn mouse_prigioniero() -> bool {
+    let mut c = CURSORINFO { cbSize: std::mem::size_of::<CURSORINFO>() as u32, ..Default::default() };
+    let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let mut z = RECT::default();
+    unsafe {
+        let nascosto = GetCursorInfo(&mut c).is_ok() && (c.flags.0 & CURSOR_SHOWING.0 == 0 || c.hCursor.is_invalid());
+        let chiuso = GetClipCursor(&mut z).is_ok() && GetMonitorInfoW(attuale(), &mut i).as_bool() && !ci_arriva(z, i.rcMonitor);
+        nascosto || chiuso
+    }
+}
+
+/// Da questa zona si può toccare il bordo in alto al centro?
+fn ci_arriva(z: RECT, a: RECT) -> bool {
+    let mezzo = (a.left + a.right) / 2;
+    z.top <= a.top && z.left < mezzo - 100 && z.right > mezzo + 100 && z.bottom > a.top + 100
+}
+
 fn al_posto_del_notch(p: POINT, a: RECT, dpi: u32) -> bool {
     let k = |v: i32| v * dpi as i32 / 96;
     (a.top..a.top + k(8)).contains(&p.y) && (p.x - (a.left + a.right) / 2).abs() <= k(180)
@@ -194,6 +226,14 @@ mod tests {
         assert!(si(-960, 200, 96) && si(-960 + 180, 207, 96));
         assert!(!si(-960, 208, 96) && !si(-960 + 181, 200, 96) && !si(-960, 199, 96));
         assert!(si(-960 + 270, 211, 144), "su uno schermo ingrandito la zona cresce");
+    }
+
+    #[test]
+    fn capisce_se_il_gioco_tiene_il_mouse() {
+        let a = RECT { left: 0, top: 0, right: 2560, bottom: 1440 };
+        let z = |left, top, right, bottom| ci_arriva(RECT { left, top, right, bottom }, a);
+        assert!(z(0, 0, 2560, 1440) && z(-1920, 0, 2560, 1440));
+        assert!(!z(1279, 719, 1281, 721) && !z(0, 30, 2560, 1440) && !z(0, 0, 800, 600));
     }
 
     #[test]

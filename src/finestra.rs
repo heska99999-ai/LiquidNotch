@@ -156,7 +156,7 @@ struct Fatti {
     terminale: Vec<(u8, crate::attese::Stato)>,
     antigravity: bool,
     /// Scorciatoie già prese da altri: pannello, testo, notifiche
-    occupate: [bool; 5],
+    occupate: [bool; 6],
     sicuro: bool,
     batteria: bool,
     schermi: Vec<Schermo>,
@@ -403,7 +403,12 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             let gradi = |a: i32| if a <= 0 { tr("spento").to_string() } else { format!("{}°", gradi(a)) };
             vec![
                 g("", vec![
-                    Riga::new("game-controller", tr("Solo avvisi nei giochi"), tr("Si nasconde e scende solo per gli avvisi importanti"), Interruttore(c.hide_in_fullscreen), Config(|c, _| c.hide_in_fullscreen = !c.hide_in_fullscreen)),
+                    Riga::new("game-controller", tr("Nascosto a schermo intero"), tr("In giochi e video scende per gli avvisi importanti, o se lo chiami"), Interruttore(c.hide_in_fullscreen), Config(|c, _| c.hide_in_fullscreen = !c.hide_in_fullscreen)),
+                    Riga::new("keyboard", tr("Chiamalo con i tasti"),
+                        if f.occupate[5] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Lo apre anche sopra ai giochi") },
+                        Scelta(combinazioni(&scorciatoia::SCELTE), c.scorciatoia_intero as usize),
+                        Config(|c, i| c.scorciatoia_intero = i as u8)).se(c.hide_in_fullscreen),
+                    Riga::new("cursor-click", tr("Chiamalo col mouse"), tr("Nei video: spingi il puntatore in alto al centro"), Interruttore(c.chiama_dal_bordo), Config(|c, _| c.chiama_dal_bordo = !c.chiama_dal_bordo)).se(c.hide_in_fullscreen),
                     Riga::new("flag-checkered", tr("Riepilogo partite"), tr("Durata e temperature massime a fine partita"), Interruttore(c.partite), Config(|c, _| c.partite = !c.partite)),
                 ]),
                 g("", vec![
@@ -679,7 +684,7 @@ impl Fin {
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
         n.citta = crate::luogo::carica().map(|l| l.nome);
-        n.occupate = [0, 1, 2, 3, 4].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
+        n.occupate = [0, 1, 2, 3, 4, 5].map(|i| scorciatoia::OCCUPATE[i].load(Ordering::Relaxed));
         self.sicuro = self.sicuro.filter(|q| q.elapsed().as_secs_f32() < 3.5);
         n.sicuro = self.sicuro.is_some();
         let nuovo = n != self.fatti;

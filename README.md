@@ -69,7 +69,7 @@ You choose which terminal agents to connect: see [below](#agents-in-the-terminal
 - **Shelf.** Drag files onto the notch, take them back when you need them.
 - **Clipboard.** The last things you copied, text and images, kept in memory only.
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
-- **Games.** It gets out of the way in full screen and only drops down for alerts that matter. When you quit you get playtime and peak temperatures.
+- **Games.** It gets out of the way in full screen and only drops down for alerts that matter. Need it anyway? `Ctrl+Alt+N` opens it over the game and gives the game back when you close it. Over a video, just push the pointer to the top center. When you quit you get playtime and peak temperatures.
 - **AI limits.** How much of your session and weekly limits is left, for Claude Code and Codex, plus everything you use in T3 Code. The pill shows every agent you're using right now, side by side, or just the one you star.
 - **Your size, your screen.** The pill and the panel each have their own size. With more than one monitor, pick one or let the notch follow the mouse: push the pointer against the top of another screen and it comes over.
 - **As much or as little as you like.** Start from *Essential* or *Complete*, then switch single things on and off. The settings have a search box.

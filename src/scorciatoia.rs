@@ -36,19 +36,21 @@ pub const PER_CHI_ASPETTA: [(&str, HOT_KEY_MODIFIERS, u32); 3] = [
     ("Win+Alt+A", HOT_KEY_MODIFIERS(MOD_WIN.0 | MOD_ALT.0), 0x41),
 ];
 
-/// L'ha già presa un altro programma: pannello, testo, notifiche, microfono, chi aspetta
-pub static OCCUPATE: [AtomicBool; 5] = [const { AtomicBool::new(false) }; 5];
+/// L'ha già presa un altro programma: pannello, testo, notifiche, microfono, chi aspetta, a schermo intero
+pub static OCCUPATE: [AtomicBool; 6] = [const { AtomicBool::new(false) }; 6];
 
 pub const PANNELLO: usize = 1;
 pub const TESTO: usize = 2;
 pub const NOTIFICHE: usize = 3;
 pub const MICROFONO: usize = 4;
 pub const ASPETTA: usize = 5;
+/// Come `PANNELLO`, ma presa solo finché c'è qualcosa a schermo intero
+pub const INTERO: usize = 6;
 
 /// Va chiamata dal thread della finestra, che poi riceve WM_HOTKEY.
 /// `cosa` arriva insieme al messaggio: `PANNELLO`, `TESTO`…
 pub fn registra(hwnd: HWND, cosa: usize, quale: u8) {
-    let scelte = [&SCELTE, &PER_IL_TESTO, &PER_LE_NOTIFICHE, &PER_IL_MICROFONO, &PER_CHI_ASPETTA][cosa - 1];
+    let scelte = [&SCELTE, &PER_IL_TESTO, &PER_LE_NOTIFICHE, &PER_IL_MICROFONO, &PER_CHI_ASPETTA, &SCELTE][cosa - 1];
     unsafe {
         let _ = UnregisterHotKey(hwnd, cosa as i32);
         let ok = match scelte.get(quale as usize) {

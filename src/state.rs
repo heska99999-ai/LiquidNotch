@@ -42,6 +42,10 @@ pub struct AppConfig {
     pub pinned: bool,
     pub autostart: bool,
     pub hide_in_fullscreen: bool,
+    /// Nascosto dietro a un video lo si chiama portando il mouse in alto al centro. Nei giochi no: lì il bordo serve al gioco
+    pub chiama_dal_bordo: bool,
+    /// Vale solo a schermo intero, dove col mouse spesso non ci si arriva. 0 = nessuna, poi l'indice in `scorciatoia::SCELTE`
+    pub scorciatoia_intero: u8,
     /// When true the notch window is NOT excluded from screen capture (screenshots/OBS can see it);
     /// the live desktop backdrop then also sees the notch itself (slight self-reflection).
     pub capturable: bool,
@@ -295,6 +299,9 @@ impl AppConfig {
         if self.scorciatoia as usize >= crate::scorciatoia::SCELTE.len() {
             self.scorciatoia = 0;
         }
+        if self.scorciatoia_intero as usize >= crate::scorciatoia::SCELTE.len() {
+            self.scorciatoia_intero = 0;
+        }
         if self.scorciatoia_testo as usize >= crate::scorciatoia::PER_IL_TESTO.len() {
             self.scorciatoia_testo = 0;
         }
@@ -317,6 +324,8 @@ impl Default for AppConfig {
             pinned: false,
             autostart: false,
             hide_in_fullscreen: true,
+            chiama_dal_bordo: true,
+            scorciatoia_intero: 1,
             capturable: false,
             avvisi: true,
             t3: true,
