@@ -62,7 +62,7 @@ pub use tray::{
 const HISTORY_LEN: usize = 32;
 
 // ---------------------------------------------------------------------------
-// Dynamic NVML loader (zero child processes, ~0.1ms GPU telemetry on RTX 5070)
+// La libreria di NVIDIA: pesa una ventina di MB, quindi si carica solo per i watt o se Windows non risponde
 // ---------------------------------------------------------------------------
 
 type NvmlReturn = u32;
@@ -158,7 +158,7 @@ impl NvmlClient {
                 if f_name(device, buf.as_mut_ptr() as *mut c_char, buf.len() as u32) == NVML_SUCCESS
                 {
                     if let Ok(s) = CStr::from_ptr(buf.as_ptr() as *const c_char).to_str() {
-                        gpu_name = shorten_gpu_name(s);
+                        gpu_name = nome_corto(s);
                     }
                 }
             }
@@ -219,6 +219,7 @@ impl NvmlClient {
                 temp_c: temp as i32,
                 util_pct: util.gpu.min(100) as i32,
                 power_w,
+                potenza_pct: 0,
                 fan_pct,
                 vram_used_gb,
                 vram_total_gb,
@@ -236,7 +237,7 @@ impl Drop for NvmlClient {
     }
 }
 
-fn shorten_gpu_name(raw: &str) -> String {
+pub fn nome_corto(raw: &str) -> String {
     let s = raw.trim();
     for prefix in ["NVIDIA GeForce ", "NVIDIA ", "GeForce "] {
         if let Some(rest) = s.strip_prefix(prefix) {
@@ -244,6 +245,56 @@ fn shorten_gpu_name(raw: &str) -> String {
         }
     }
     s.to_string()
+}
+
+/// Da chi si leggono i dati della scheda video.
+#[derive(Default)]
+struct LettoreGpu {
+    scheda: Option<crate::scheda::Scheda>,
+    nvml: Option<NvmlClient>,
+    /// Non c'è o ha smesso di rispondere: inutile riprovarci
+    nvml_manca: bool,
+}
+
+impl LettoreGpu {
+    /// None = niente di nuovo, resta la lettura di prima.
+    fn leggi(&mut self, watt: bool, giro: u32) -> Option<GpuStats> {
+        if watt {
+            self.carica_nvml();
+        }
+        // Una volta caricata tanto vale usarla: la memoria non torna indietro
+        if let Some(n) = &self.nvml {
+            if let Some(g) = n.poll() {
+                self.scheda = None;
+                return Some(g);
+            }
+            self.nvml = None;
+            self.nvml_manca = true;
+        }
+        if let Some(g) = self.scheda.as_mut().and_then(|s| s.leggi()) {
+            return Some(g);
+        }
+        // Chi non ha NVIDIA non deve cercarla a ogni giro
+        if self.scheda.take().is_some() || giro % 200 == 0 {
+            self.scheda = crate::scheda::Scheda::apri();
+            if let Some(g) = self.scheda.as_mut().and_then(|s| s.leggi()) {
+                return Some(g);
+            }
+            self.scheda = None;
+        }
+        self.carica_nvml();
+        if let Some(g) = self.nvml.as_ref().and_then(|n| n.poll()) {
+            return Some(g);
+        }
+        (giro % 2 == 0).then(read_gpu_fallback_smi)
+    }
+
+    fn carica_nvml(&mut self) {
+        if self.nvml.is_none() && !self.nvml_manca {
+            self.nvml = NvmlClient::try_load();
+            self.nvml_manca = self.nvml.is_none();
+        }
+    }
 }
 
 /// Senza scheda NVIDIA il programma non c'è: inutile cercarlo ogni tre secondi.
@@ -272,10 +323,11 @@ fn read_gpu_fallback_smi() -> GpuStats {
                 if parts.len() >= 7 {
                     return GpuStats {
                         available: true,
-                        name: shorten_gpu_name(parts[0]),
+                        name: nome_corto(parts[0]),
                         temp_c: parts[1].parse::<f32>().unwrap_or(0.0).round() as i32,
                         util_pct: parts[2].parse::<f32>().unwrap_or(0.0).round() as i32,
                         power_w: parts[3].parse::<f32>().unwrap_or(0.0).round() as i32,
+                        potenza_pct: 0,
                         fan_pct: parts[4].parse::<f32>().unwrap_or(0.0).round() as i32,
                         vram_used_gb: parts[5].parse::<f32>().unwrap_or(0.0) / 1024.0,
                         vram_total_gb: parts[6].parse::<f32>().unwrap_or(0.0) / 1024.0,
@@ -666,7 +718,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
     {
         let data = data.clone();
         thread::spawn(move || {
-            let mut nvml = NvmlClient::try_load();
+            let mut lettore = LettoreGpu::default();
             let mut prev_idle = 0u64;
             let mut prev_total = 0u64;
             let mut has_cpu_prev = false;
@@ -715,19 +767,8 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
 
                 let (ram_used, ram_total, ram_pct) = read_ram();
 
-                let gpu = if let Some(ref client) = nvml {
-                    match client.poll() {
-                        Some(stats) => stats,
-                        None => {
-                            nvml = None;
-                            read_gpu_fallback_smi()
-                        }
-                    }
-                } else if tick % 2 == 0 {
-                    read_gpu_fallback_smi()
-                } else {
-                    data.lock().map(|g| g.gpu.clone()).unwrap_or_default()
-                };
+                let watt = data.lock().is_ok_and(|g| g.config.in_vista.contains(&crate::voci::Voce::Watt));
+                let gpu = lettore.leggi(watt, tick);
 
                 let mut net_down_mbps = 0.0_f32;
                 let mut net_up_mbps = 0.0_f32;
@@ -758,7 +799,9 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                     guard.notturna = notturna;
                     push_history(&mut guard.cpu_history, cpu_pct as f32);
 
-                    guard.gpu = gpu;
+                    if let Some(g) = gpu {
+                        guard.gpu = g;
+                    }
                     let gpu_util = if guard.gpu.available {
                         guard.gpu.util_pct as f32
                     } else {
@@ -1074,10 +1117,10 @@ mod tests {
     }
 
     #[test]
-    fn shorten_gpu_name_strips_vendor_prefix() {
-        assert_eq!(shorten_gpu_name("NVIDIA GeForce RTX 5070"), "RTX 5070");
-        assert_eq!(shorten_gpu_name("NVIDIA RTX A4000"), "RTX A4000");
-        assert_eq!(shorten_gpu_name("Custom GPU"), "Custom GPU");
+    fn nome_corto_strips_vendor_prefix() {
+        assert_eq!(nome_corto("NVIDIA GeForce RTX 5070"), "RTX 5070");
+        assert_eq!(nome_corto("NVIDIA RTX A4000"), "RTX A4000");
+        assert_eq!(nome_corto("Custom GPU"), "Custom GPU");
     }
 
     #[test]
@@ -1099,6 +1142,18 @@ mod tests {
             assert!(stats.temp_c > 0 && stats.temp_c < 120);
             assert!(stats.vram_total_gb > 1.0);
         }
+    }
+
+    #[test]
+    fn la_libreria_nvidia_si_carica_solo_per_i_watt() {
+        let mut l = LettoreGpu::default();
+        if crate::scheda::Scheda::apri().is_none() {
+            return;
+        }
+        let g = l.leggi(false, 0).unwrap();
+        assert!(g.available && g.power_w == 0 && l.nvml.is_none());
+        let g = l.leggi(true, 1).unwrap();
+        assert!(g.available && g.power_w > 0 && l.nvml.is_some() && l.scheda.is_none());
     }
 
     #[test]

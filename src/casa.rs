@@ -93,7 +93,12 @@ fn carta(v: Voce, d: &AppData) -> Carta<'_> {
             let (gradi, tinta) = gradi_gpu(d);
             let uso = format!("{}%", g.util_pct);
             let (valore, tinta, sotto) = if v == Gpu { (gradi, tinta, tf("Uso {}", &[&uso])) } else { (uso, BIANCO, gradi) };
-            let coda = if d.config.in_vista.contains(&Watt) { String::new() } else { format!(" · {} W", g.power_w) };
+            let coda = match (g.power_w, g.potenza_pct) {
+                _ if d.config.in_vista.contains(&Watt) => String::new(),
+                (w, _) if w > 0 => format!(" · {w} W"),
+                (_, p) if p > 0 => format!(" · {}", tf("Potenza {}", &[&format!("{p}%")])),
+                _ => String::new(),
+            };
             Carta { icona: "graphics-card", nome: "GPU".into(), valore, tinta, sotto, coda, andamento: Some((&d.gpu_history, 100.0)), barra: Some(g.util_pct as f32 / 100.0), ..base }
         }
         Cpu | CaricoCpu => {

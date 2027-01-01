@@ -23,8 +23,10 @@ const CF_TESTO: u32 = 13;
 const CF_FILE: u32 = 15;
 const MASSIMO: usize = 24;
 const TESTO_MASSIMO: usize = 512 * 1024;
-/// Le immagini pesano: oltre questo totale escono le più vecchie.
-const PESO_IMMAGINI: usize = 96 * 1024 * 1024;
+/// Oltre, un'immagine copiata non si guarda nemmeno.
+const IMMAGINE_MASSIMA: usize = 96 * 1024 * 1024;
+/// Stanno in memoria, e compresse pesano ancora qualche MB l'una: oltre questo totale escono le più vecchie.
+const PESO_IMMAGINI: usize = 32 * 1024 * 1024;
 
 /// BGRA, già piccola.
 #[derive(Debug)]
@@ -230,10 +232,11 @@ fn aggiungi(v: &mut Vec<Ritaglio>, cosa: Cosa) {
     };
     v.insert(0, Ritaglio { id: PROSSIMO.fetch_add(1, Ordering::Relaxed), anteprima: anteprima.into(), cosa, quando: Instant::now() });
     v.truncate(MASSIMO);
-    let mut peso = 0;
+    let (mut peso, mut prima) = (0, true);
     v.retain(|a| {
         peso += a.peso();
-        a.peso() == 0 || peso <= PESO_IMMAGINI
+        // L'ultima copiata resta comunque, anche se da sola passa il limite
+        a.peso() == 0 || std::mem::take(&mut prima) || peso <= PESO_IMMAGINI
     });
 }
 
@@ -303,7 +306,7 @@ fn leggi() -> Option<Cosa> {
                 String::from_utf16_lossy(&v)
             }).filter(|t| !t.trim().is_empty()).map(|t| Cosa::Testo(t.into()))
         } else {
-            byte(CF_DIB, PESO_IMMAGINI).map(|d| Cosa::Immagine { dib: Arc::new(d), mini: Arc::new(Miniatura { w: 0, h: 0, px: Vec::new() }), w: 0, h: 0 })
+            byte(CF_DIB, IMMAGINE_MASSIMA).map(|d| Cosa::Immagine { dib: Arc::new(d), mini: Arc::new(Miniatura { w: 0, h: 0, px: Vec::new() }), w: 0, h: 0 })
         }
     };
     unsafe {
@@ -438,6 +441,24 @@ mod tests {
         assert_eq!(v.iter().map(|a| &*a.anteprima).collect::<Vec<_>>(), ["uno", "due"]);
         (0..60).for_each(|i| aggiungi(&mut v, Cosa::Testo(i.to_string().into())));
         assert_eq!(v.len(), MASSIMO);
+    }
+
+    #[test]
+    fn le_immagini_hanno_un_tetto() {
+        let mb = |n: usize| {
+            let mut dib = vec![0u8; n << 20];
+            dib[0] = n as u8;
+            Cosa::Immagine { dib: Arc::new(dib), mini: Arc::new(Miniatura { w: 0, h: 0, px: Vec::new() }), w: n as u32, h: 1 }
+        };
+        let in_elenco = |v: &[Ritaglio]| v.iter().map(|a| a.peso() >> 20).collect::<Vec<_>>();
+        let mut v = Vec::new();
+        for n in [20, 11, 5] {
+            aggiungi(&mut v, mb(n));
+        }
+        assert_eq!(in_elenco(&v), [5, 11], "escono le più vecchie");
+        aggiungi(&mut v, Cosa::Testo("ciao".into()));
+        aggiungi(&mut v, mb(40));
+        assert_eq!(in_elenco(&v), [40, 0], "l'ultima resta anche se è enorme, e i testi non si toccano");
     }
 
     #[test]

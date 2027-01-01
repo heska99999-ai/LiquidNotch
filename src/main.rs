@@ -32,6 +32,7 @@ mod processi;
 mod renderer;
 mod richiesta;
 mod ripiano;
+mod scheda;
 mod schermi;
 mod scorciatoia;
 mod state;

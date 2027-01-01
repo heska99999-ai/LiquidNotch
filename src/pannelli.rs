@@ -1326,14 +1326,16 @@ impl Renderer {
         let fine = self.calore(x, ty + 22.0, 13.0, "GPU", gradi_gpu(d));
         self.calore(fine + 9.0, ty + 22.0, 13.0, "CPU", gradi_cpu(d));
         let mut sotto = Vec::new();
-        if g.available {
+        if g.power_w > 0 {
             sotto.push(format!("{} W", g.power_w));
         }
-        // Con più dischi si danno il cambio
-        let giro = crate::t3::adesso() as usize / 4;
-        if let Some(k) = d.disks.get(giro % d.disks.len().max(1)) {
-            sotto.push(format!("{} {:.0} GB", k.mount, k.free_gb));
+        // Si danno il cambio: i dischi e, senza i watt, la potenza in percentuale, che accanto non ci sta
+        let mut turno: Vec<String> = d.disks.iter().map(|k| format!("{} {:.0} GB", k.mount, k.free_gb)).collect();
+        if g.power_w == 0 && g.potenza_pct > 0 {
+            turno.insert(0, tf("Potenza {}", &[&format!("{}%", g.potenza_pct)]));
         }
+        let giro = crate::t3::adesso() as usize / 4;
+        sotto.extend(turno.get(giro % turno.len().max(1)).cloned());
         self.testo(&sotto.join(" · "), D2D_RECT_F { left: x, top: ty + 38.0, right: q.right - 6.0, bottom: ty + 56.0 }, 11.0, M, Sx, bianco(T2));
 
         // Chi sta consumando di più; un clic apre l'elenco

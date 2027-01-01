@@ -37,7 +37,9 @@ fn dati(sfondo: &[u8], w: u32, h: u32) -> AppData {
         name: "RTX 5070".into(),
         temp_c: 52,
         util_pct: 37,
-        power_w: 118,
+        // Come chi non ha i watt in vista: la libreria di NVIDIA non si carica
+        power_w: if std::env::var_os("SENZA_WATT").is_some() { 0 } else { 118 },
+        potenza_pct: 47,
         fan_pct: 34,
         vram_used_gb: 4.8,
         vram_total_gb: 12.0,

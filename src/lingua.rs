@@ -471,6 +471,7 @@ const TESTI: &[(&str, &str)] = &[
     // Primo piano
     ("Quello che hai scelto per la pillola, in grande. Si apre per prima", "What you picked for the pill, in large. Opens first"),
     ("Uso {}", "Load {}"),
+    ("Potenza {}", "Power {}"),
     ("{} di {} GB", "{} of {} GB"),
     ("Watt GPU", "GPU power"),
     ("riparte tra {}", "resets in {}"),

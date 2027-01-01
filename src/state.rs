@@ -395,7 +395,10 @@ pub struct GpuStats {
     pub name: String, // e.g. "RTX 5070"
     pub temp_c: i32,
     pub util_pct: i32,
+    /// 0 = non si sa: servono a pochi e li dà solo la libreria di NVIDIA
     pub power_w: i32,
+    /// Quanta potenza usa rispetto al suo limite; 0 = non si sa
+    pub potenza_pct: i32,
     pub fan_pct: i32,
     pub vram_used_gb: f32,
     pub vram_total_gb: f32,

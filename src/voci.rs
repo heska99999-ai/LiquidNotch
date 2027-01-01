@@ -82,7 +82,8 @@ impl Voce {
 
     /// Adesso c'è qualcosa da scrivere?
     fn pronta(self, d: &AppData) -> bool {
-        self.possibile(d) && (self != Meteo || d.weather.available) && (self != Data || !d.date_short.is_empty())
+        // I watt arrivano un attimo dopo averli scelti
+        self.possibile(d) && (self != Watt || d.gpu.power_w > 0) && (self != Meteo || d.weather.available) && (self != Data || !d.date_short.is_empty())
     }
 }
 
