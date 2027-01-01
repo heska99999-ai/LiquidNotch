@@ -69,7 +69,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, GetWindowLongW, IsIconic, IsWindow, IsWindowVisible, GWL_EXSTYLE, IsZoomed, GWL_STYLE, WS_CAPTION, CreateWindowExW, DefWindowProcW, FindWindowW, GetCursorPos, WM_HOTKEY, DestroyWindow, DispatchMessageW, GetClassNameW,
     GetForegroundWindow, GetMessagePos, GetMessageW, GetWindowRect, PostMessageW, SetForegroundWindow, WM_CHAR, WM_KEYDOWN, WM_KILLFOCUS,
     SetLayeredWindowAttributes, LWA_ALPHA, WS_EX_TRANSPARENT, LoadCursorW, PostQuitMessage,
-    RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    KillTimer, RegisterClassW, RegisterWindowMessageW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
     CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, IDC_ARROW, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_CLOSE, WM_DESTROY, WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WM_TIMER,
@@ -105,6 +105,8 @@ const WM_TIENI: u32 = WM_APP + 8;
 const WM_ALIMENTAZIONE: u32 = 0x0218; // WM_POWERBROADCAST
 
 const TIMER_TICK: usize = 2;
+/// Solo mentre il mouse sta contro il bordo: un clic dura meno di un giro e non si vedrebbe
+const TIMER_BORDO: usize = 3;
 
 /// Per quanto il mouse deve stare fermo sulla pillola prima che si apra: chi ci passa sopra per andare altrove non si ferma.
 const HOVER_DWELL_MS: u128 = 220;
@@ -2450,6 +2452,14 @@ unsafe fn wnd_proc_inner(
         }
         WM_TIMER => {
             match wparam.0 {
+                TIMER_BORDO => con_ui(|ui| {
+                    if (1..u8::MAX).contains(&ui.spinge) && schermi::preme() {
+                        ui.spinge = u8::MAX;
+                    }
+                    if !(1..u8::MAX).contains(&ui.spinge) {
+                        let _ = KillTimer(hwnd, TIMER_BORDO);
+                    }
+                }),
                 TIMER_TICK => {
                     #[cfg(feature = "banco")]
                     if let Some(aperto) = banco::vivo_passo() {
@@ -2534,16 +2544,14 @@ unsafe fn wnd_proc_inner(
                                 tasti = Some(if sotto && tasto != generale { tasto } else { 0 });
                                 let era_via = std::mem::replace(&mut ui.via, via);
                                 let bordo = (bordo || via) && fs && ui.in_gioco && !ui.user_hidden && !ui.sopra_a_un_gioco();
-                                if bordo {
-                                    let (preme, ha_premuto) = schermi::ha_premuto();
-                                    ui.spinge = match ui.spinge {
-                                        _ if !schermi::lo_chiama() => 0,
-                                        u8::MAX => u8::MAX,
-                                        n if preme || n > 0 && ha_premuto => u8::MAX,
-                                        n => n + 1,
-                                    };
-                                } else {
-                                    ui.spinge = 0;
+                                let prima = ui.spinge;
+                                ui.spinge = match prima {
+                                    _ if !bordo || !schermi::lo_chiama() => 0,
+                                    n if n == u8::MAX || schermi::preme() => u8::MAX,
+                                    n => n + 1,
+                                };
+                                if prima == 0 && ui.spinge == 1 {
+                                    let _ = SetTimer(hwnd, TIMER_BORDO, 25, None);
                                 }
                                 ui.motion.via = via;
                                 let cambia = fs != ui.in_gioco || fs && via != era_via;

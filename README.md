@@ -39,6 +39,8 @@ Or set a shortcut and skip the mouse: it takes you to the agent that needs you, 
 | Answer from the notch | Claude Code | Claude Code, Codex if you turn it on |
 | Working, finished, not opened yet | Every agent | |
 
+[OpenBot](https://openbot.run) agents get their bubbles too, once you turn it on in *Settings → Alerts*.
+
 You choose which terminal agents to connect: see [below](#agents-in-the-terminal). No agents? Nothing here shows up, and the rest is all yours.
 
 ## The rest of it

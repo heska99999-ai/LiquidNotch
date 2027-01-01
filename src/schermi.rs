@@ -163,11 +163,9 @@ pub fn lo_chiama() -> bool {
     }
 }
 
-/// Si sta premendo il mouse, o lo si è premuto dall'ultima volta che lo si è chiesto: al bordo c'è andato per una scheda o per
-/// spostare una finestra, non per il notch.
-pub fn ha_premuto() -> (bool, bool) {
-    let t = [VK_LBUTTON, VK_RBUTTON].map(|t| unsafe { GetAsyncKeyState(t.0 as i32) });
-    (t.iter().any(|t| *t < 0), t.iter().any(|t| t & 1 != 0))
+/// Si sta premendo il mouse: al bordo ci si è andati per una scheda o per spostare una finestra, non per il notch.
+pub fn preme() -> bool {
+    [VK_LBUTTON, VK_RBUTTON].iter().any(|t| unsafe { GetAsyncKeyState(t.0 as i32) } < 0)
 }
 
 fn dal_desktop<T: Default>(h: HWND, cosa: DWMWINDOWATTRIBUTE) -> Option<T> {
