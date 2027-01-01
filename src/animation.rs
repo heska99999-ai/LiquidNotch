@@ -569,6 +569,8 @@ pub struct MotionState {
     pub cursore_dentro: bool,
     /// C'è un gioco a schermo intero: si scende solo per gli avvisi, poi si torna su.
     pub gioco: bool,
+    /// Si è fatto da parte per una finestra, non per un gioco: gli avvisi scendono tutti e si possono premere
+    pub via: bool,
     /// 0 = al suo posto, 1 = tutto sopra il bordo dello schermo
     pub su: Spring,
     pub last_tick: Instant,
@@ -698,6 +700,7 @@ impl MotionState {
             in_attesa: Vec::new(),
             cursore_dentro: false,
             gioco: false,
+            via: false,
             su: Spring::molla(0.0, 0.42, 0.84).fine(),
             last_tick: Instant::now(),
             // Silky Versailles/Dobra fluid springs (ζ ≈ 0.82 -> buoyant yet crisp settle, seamless mid-flight redirects)
@@ -828,7 +831,7 @@ impl MotionState {
             }
         }
         // Una alla volta si legge cosa chiede: quella già aperta resta, poi la prima che lo dice. Mai sopra a un gioco
-        let chiede = |a: &Attesa| crate::t3::chiede(d, &a.lavoro).filter(|_| !self.gioco);
+        let chiede = |a: &Attesa| crate::t3::chiede(d, &a.lavoro).filter(|_| !self.in_partita());
         let aperta = self.attese.iter().position(|a| a.scheda.is_some() && chiede(a).is_some()).or_else(|| self.attese.iter().position(|a| chiede(a).is_some()));
         let richiesta = aperta.and_then(|i| chiede(&self.attese[i]));
         if let Some(i) = aperta {
@@ -912,6 +915,23 @@ impl MotionState {
             || d.audio.hud_seq != self.last_audio_hud_seq
             || d.brightness.hud_seq != self.last_bright_hud_seq
             || d.toast_seq != self.last_toast_seq
+            || self.di_t3.as_ref().is_some_and(|x| x.1 <= 0.0)
+    }
+
+    /// Nascosti non si disegna, ma il tempo passa: la notifica tenuta da parte deve comunque scendere.
+    pub fn passa(&mut self, dt: f32) {
+        if let Some((_, resta)) = &mut self.di_t3 {
+            *resta -= dt;
+        }
+    }
+
+    fn in_partita(&self) -> bool {
+        self.gioco && !self.via
+    }
+
+    /// Una finestra gli è arrivata sotto: se ne va su, ma l'avviso che si sta leggendo prima finisce.
+    pub fn da_parte(&mut self) {
+        (self.gioco, self.via) = (true, true);
     }
 
     /// Entra o esce da un gioco: nessun avviso resta a metà.
@@ -976,7 +996,7 @@ impl MotionState {
         for e in data.eventi.iter().filter(|e| e.id > self.ultimo_evento) {
             // Vecchio (es. eravamo nascosti dietro a un gioco) o pannello già aperto: non serve più
             let zitto = data.silenzio && !matches!(e.tipo, Tipo::Allarme | Tipo::MicAcceso | Tipo::MicSpento | Tipo::Maiusc | Tipo::MaiuscVia);
-            if expanded || zitto || (self.gioco && !e.tipo.in_gioco()) || superato(e, data) || e.quando.elapsed().as_secs() >= e.tipo.scade() {
+            if expanded || zitto || (self.in_partita() && !e.tipo.in_gioco()) || superato(e, data) || e.quando.elapsed().as_secs() >= e.tipo.scade() {
                 continue;
             }
             if e.tipo == Tipo::T3Aspetta && self.righe_aperte() && self.hud_remaining > 0.0 {
@@ -1173,7 +1193,7 @@ impl MotionState {
                 self.last_notif_seq = data.notifications.latest_seq;
                 if let Some(newest) = data.notifications.items.first().filter(|n| !data.silenzio && data.config.banner && !(data.config.avvisi && data.config.avvisa.schermate && n.app_id.contains("ScreenSketch"))) {
                     // T3 Code avvisa anche per conto suo delle stesse cose: se il notch ha già il suo avviso, con i pulsanti, basta quello
-                    if data.config.t3 && newest.app_id == T3 {
+                    if data.config.t3 && newest.app_id == T3 || newest.app_id == crate::openbot::APP && crate::openbot::c_e(data) {
                         self.di_t3 = Some((newest.clone(), ATTESA_T3));
                     } else {
                         self.mostra_banner(newest.clone(), expanded, data.config.durata.fattore());
@@ -1182,20 +1202,20 @@ impl MotionState {
             }
             if data.audio.hud_seq != self.last_audio_hud_seq {
                 self.last_audio_hud_seq = data.audio.hud_seq;
-                if !expanded && !self.gioco && self.hud_kind != TransientHudKind::Notification {
+                if !expanded && !self.in_partita() && self.hud_kind != TransientHudKind::Notification {
                     self.trigger_hud(TransientHudKind::Volume, 1.85);
                 }
             }
             if data.brightness.hud_seq != self.last_bright_hud_seq {
                 self.last_bright_hud_seq = data.brightness.hud_seq;
-                if !expanded && !self.gioco && self.hud_kind != TransientHudKind::Notification {
+                if !expanded && !self.in_partita() && self.hud_kind != TransientHudKind::Notification {
                     self.trigger_hud(TransientHudKind::Brightness, 1.85);
                 }
             }
             if data.toast_seq != self.last_toast_seq {
                 self.last_toast_seq = data.toast_seq;
                 if !data.action_toast.is_empty()
-                    && !self.gioco
+                    && !self.in_partita()
                     && !expanded
                     && self.hud_kind != TransientHudKind::Notification
                 {
@@ -1970,6 +1990,43 @@ mod tests {
         // Finito il gioco è già al suo posto
         m.cambia_gioco(false);
         assert!(m.su.pos == 0.0 && !m.rientrata());
+        // Per una finestra invece si vede salire, e gli avvisi scendono tutti
+        m.da_parte();
+        assert!(!m.rientrata());
+        passo(&mut m, &d, 120 * 2);
+        assert!(m.rientrata());
+        d.audio.hud_seq += 1;
+        assert!(m.novita(&d));
+        passo(&mut m, &d, 60);
+        assert!(!m.rientrata() && m.hud_kind == TransientHudKind::Volume && m.su.pos < 0.3);
+        passo(&mut m, &d, 120 * 4);
+        assert!(m.rientrata());
+        // Una finestra che arriva mentre si legge un avviso non lo manda via
+        m.scendi();
+        d.audio.hud_seq += 1;
+        passo(&mut m, &d, 80);
+        m.da_parte();
+        passo(&mut m, &d, 10);
+        assert!(m.hud_remaining > 0.0 && m.su.pos < 0.1);
+    }
+
+    /// Nascosto non si disegna: la notifica tenuta da parte deve scendere lo stesso, se l'avviso del notch non arriva.
+    #[test]
+    fn da_nascosto_la_notifica_tenuta_da_parte_scende() {
+        let (mut m, mut d) = (MotionState::new(), AppData::default());
+        let giro = |m: &mut MotionState, d: &AppData| m.sync_targets(false, ActiveTab::ControlCenter, false, false, false, false, false, d, None, None, None, None);
+        giro(&mut m, &d);
+        m.da_parte();
+        d.notifications.items = vec![NotificationItem { app_id: T3.into(), ..crate::t3::elenco(&AppData { t3: vec![lavoro_di("a", false)], ..Default::default() }).remove(0) }];
+        d.notifications.latest_seq += 1;
+        giro(&mut m, &d);
+        assert!(m.hud_remaining <= 0.0 && !m.novita(&d));
+        for _ in 0..9 {
+            m.passa(0.18);
+        }
+        assert!(m.novita(&d));
+        giro(&mut m, &d);
+        assert!(m.hud_remaining > 0.0 && m.hud_kind == TransientHudKind::Notification);
     }
 
     fn lavoro_di(t: &str, aspetta: bool) -> crate::t3::Lavoro {

@@ -34,6 +34,18 @@ pub enum GlassTheme {
     Smoked,
 }
 
+/// Quando farsi da parte per le altre finestre.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Finestre {
+    /// Mai: sta sempre sopra
+    #[default]
+    Sempre,
+    /// Se una è ingrandita, o affiancata fin sotto al notch
+    Ingrandite,
+    /// Se ce n'è anche solo una aperta: si vede solo sul desktop
+    Desktop,
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -42,6 +54,8 @@ pub struct AppConfig {
     pub pinned: bool,
     pub autostart: bool,
     pub hide_in_fullscreen: bool,
+    /// Quando le altre finestre arrivano dove sta lui
+    pub finestre: Finestre,
     /// Nascosto dietro a un video lo si chiama portando il mouse in alto al centro. Nei giochi no: lì il bordo serve al gioco
     pub chiama_dal_bordo: bool,
     /// Vale solo a schermo intero, dove col mouse spesso non ci si arriva. 0 = nessuna, poi l'indice in `scorciatoia::SCELTE`
@@ -53,6 +67,8 @@ pub struct AppConfig {
     pub avvisi: bool,
     /// Conversazioni di T3 Code
     pub t3: bool,
+    /// Gli agenti di OpenBot. Spento finché non lo si chiede: per leggerli serve la sua chiave
+    pub openbot: bool,
     pub appunti: bool,
     /// Riepilogo quando si chiude un gioco
     pub partite: bool,
@@ -324,11 +340,13 @@ impl Default for AppConfig {
             pinned: false,
             autostart: false,
             hide_in_fullscreen: true,
+            finestre: Finestre::Sempre,
             chiama_dal_bordo: true,
             scorciatoia_intero: 1,
             capturable: false,
             avvisi: true,
             t3: true,
+            openbot: false,
             appunti: true,
             partite: true,
             allarme_gpu: 85,

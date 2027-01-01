@@ -124,6 +124,10 @@ pub fn figura(d: &AppData, thread: &str) -> (String, &'static str) {
 }
 
 pub fn figura_di(chi: &str, thread: &str) -> (String, &'static str) {
+    // I suoi agenti hanno un nome scelto da chi li usa: conta il programma
+    if crate::openbot::e_suo(thread) {
+        return (crate::openbot::programma().map(|p| format!("file:{p}")).unwrap_or_default(), "robot");
+    }
     if let Some(l) = crate::loghi::di(chi) {
         return (l.into(), "robot");
     }
@@ -138,6 +142,11 @@ pub fn apri(cosa: &str) {
     if let Some(p) = programma() {
         crate::attese::porta_davanti_programma(p);
     }
+    lancia(cosa);
+}
+
+/// Apre un collegamento lasciando che il suo programma venga davanti.
+pub fn lancia(cosa: &str) {
     unsafe {
         let _ = AllowSetForegroundWindow(u32::MAX);
     }
@@ -155,7 +164,7 @@ fn nel_link(s: &str) -> String {
 
 /// Il collegamento che apre proprio quella conversazione, altrimenti il programma.
 pub fn collegamento(thread: &str) -> Option<String> {
-    if crate::attese::e_di_qui(thread) {
+    if crate::attese::e_di_qui(thread) || crate::openbot::e_suo(thread) {
         return Some(thread.into());
     }
     let amb = cartella().and_then(|d| std::fs::read_to_string(d.join("environment-id")).ok()).unwrap_or_default();
@@ -218,7 +227,7 @@ pub fn elenco(d: &AppData) -> Vec<NotificationItem> {
     let riga_di = |l: &Lavoro, body: String, quanto: i64| NotificationItem {
         id: riga(&l.thread),
         app_id: figura_di(&l.chi, &l.thread).0,
-        app_name: if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
+        app_name: if crate::openbot::e_suo(&l.thread) { "OpenBot" } else if crate::attese::e_di_qui(&l.thread) { tr("Agente IA") } else { "T3 Code" }.into(),
         app_accent_rgb: crate::theme::VIOLA,
         title: l.titolo.to_string(),
         body,
@@ -313,19 +322,26 @@ fn leggi(sql: &Sqlite, d: &std::path::Path) -> Option<Vec<Riga>> {
 
 fn finite(sql: &Sqlite, d: &std::path::Path) -> Vec<(Finita, Uso)> {
     let righe = sql.interroga(&d.join("statev2.sqlite").to_string_lossy(), 1, DA_VEDERE).unwrap_or_default();
-    let aperte = APERTE.lock().map(|a| a.clone()).unwrap_or_default();
     righe.into_iter().filter_map(|c| {
         let [thread, titolo, inizio, fine, stato, istanza, modello] = <[String; 7]>::try_from(c).ok()?;
         let titolo = if titolo.trim().is_empty() { tr("Conversazione").into() } else { titolo };
         let lavoro = Lavoro { thread: thread.into(), titolo: titolo.into(), chi: "".into(), inizio: inizio.parse().ok()?, aspetta: false };
         let fine = fine.parse().ok()?;
-        let gia = aperte.iter().any(|a| a.0 == lavoro.thread && a.1 >= fine);
-        (!gia).then_some((Finita { lavoro, fine, errore: stato == "failed" }, Uso { istanza, modello, fine: None }))
+        let f = Finita { lavoro, fine, errore: stato == "failed" };
+        (!gia_aperta(&f)).then_some((f, Uso { istanza, modello, fine: None }))
     }).collect()
 }
 
-fn metti_finite(data: &SharedData, v: Vec<Finita>) {
+/// Già aperta dal notch dopo che aveva finito?
+pub fn gia_aperta(f: &Finita) -> bool {
+    APERTE.lock().is_ok_and(|a| a.iter().any(|a| a.0 == f.lavoro.thread && a.1 >= f.fine))
+}
+
+/// Come `pubblica`: sostituisce solo quelle `mie`.
+pub fn metti_finite(data: &SharedData, mut v: Vec<Finita>, mie: fn(&str) -> bool) {
     let cambiato = data.lock().is_ok_and(|mut g| {
+        v.extend(g.finite.iter().filter(|f| !mie(&f.lavoro.thread)).cloned());
+        v.sort_by_key(|f| crate::openbot::e_suo(&f.lavoro.thread));
         let c = g.finite != v;
         g.finite = v;
         c
@@ -412,7 +428,7 @@ pub fn avvia(data: SharedData) {
             let Some(dir) = dir.filter(|_| vivo) else {
                 prima = None;
                 pubblica(&data, Vec::new(), di_t3);
-                metti_finite(&data, Vec::new());
+                metti_finite(&data, Vec::new(), di_t3);
                 pubblica_usati(&data, Vec::new());
                 continue;
             };
@@ -430,7 +446,7 @@ pub fn avvia(data: SharedData) {
                 // Servono solo le quote: niente bolla e niente avvisi
                 (prima, segno) = (None, s);
                 pubblica(&data, Vec::new(), di_t3);
-                metti_finite(&data, Vec::new());
+                metti_finite(&data, Vec::new(), di_t3);
                 continue;
             }
             let Some(mut righe) = leggi(&sql, &dir) else { continue };
@@ -447,7 +463,7 @@ pub fn avvia(data: SharedData) {
             if !fresche.is_empty() {
                 segno = 0;
             }
-            metti_finite(&data, viste);
+            metti_finite(&data, viste, di_t3);
             let novita = prima.as_ref().map(|p| confronta(p, &righe)).unwrap_or_default();
             let nuove = if righe.iter().any(|r| r.lavoro.aspetta) { chieste(&sql, &dir) } else { Vec::new() };
             if let Ok(mut g) = data.lock() {
@@ -502,7 +518,7 @@ fn pubblica_usati(data: &SharedData, u: Vec<Uso>) {
 }
 
 fn di_t3(thread: &str) -> bool {
-    !crate::attese::e_di_qui(thread)
+    !crate::attese::e_di_qui(thread) && !crate::openbot::e_suo(thread)
 }
 
 /// Sostituisce solo le conversazioni `mie`: le altre le scrive qualcun altro. Quelle di T3 Code stanno prima.
@@ -519,7 +535,7 @@ pub fn pubblica(data: &SharedData, mut lavori: Vec<Lavoro>, mie: fn(&str) -> boo
     }
     let cambiato = data.lock().is_ok_and(|mut g| {
         lavori.extend(g.t3.iter().filter(|l| !mie(&l.thread)).cloned());
-        lavori.sort_by_key(|l| crate::attese::e_di_qui(&l.thread));
+        lavori.sort_by_key(|l| (crate::attese::e_di_qui(&l.thread), crate::openbot::e_suo(&l.thread)));
         let c = g.t3 != lavori;
         g.t3 = lavori;
         c

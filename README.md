@@ -70,6 +70,7 @@ You choose which terminal agents to connect: see [below](#agents-in-the-terminal
 - **Clipboard.** The last things you copied, text and images, kept in memory only.
 - **Live alerts.** New track, headphones and controllers, USB drives, finished downloads, mic or webcam in use, screenshots.
 - **Games.** It gets out of the way in full screen and only drops down for alerts that matter. Need it anyway? Press the Windows key and move to the notch, or `Ctrl+Alt+N` to open it right away: change the volume, move the pointer off, and you're back in the game. Over a video, just push the pointer to the top center. When you quit you get playtime and peak temperatures.
+- **Out of the way, if you want.** It can step aside when a window is maximized or snapped under it, or show on the desktop only. Alerts still drop down, and pushing the pointer to the top center brings it back. Off by default, in *Settings → Appearance*.
 - **AI limits.** How much of your session and weekly limits is left, for Claude Code and Codex, plus everything you use in T3 Code. The pill shows every agent you're using right now, side by side, or just the one you star.
 - **Your size, your screen.** The pill and the panel each have their own size. With more than one monitor, pick one or let the notch follow the mouse: push the pointer against the top of another screen and it comes over.
 - **As much or as little as you like.** Start from *Essential* or *Complete*, then switch single things on and off. The settings have a search box.
@@ -94,6 +95,7 @@ It's a single file: no installer, no runtime, no admin rights. To remove it, tur
 | NVIDIA graphics card | GPU temperature, load, VRAM and watts |
 | [MSI Afterburner](https://www.msi.com/Landing/afterburner) running | CPU temperature (without it you see CPU load) |
 | T3 Code | AI agents: chats and limits |
+| [OpenBot](https://openbot.run) | Its agents as bubbles |
 
 ## Using it
 
@@ -145,9 +147,10 @@ The rest of the file stays as it was, and a copy of the original is saved next t
 - It goes online for three things only: the weather ([open-meteo.com](https://open-meteo.com)), once you pick a city; lyrics ([lrclib.net](https://lrclib.net)), which are **off** until you turn them on and send the title and artist of the song; and new versions, a look at this page on GitHub once a day, which you can turn off in *About*.
 - The downloads bubble only looks at names and sizes in your Downloads folder.
 - Clipboard history stays in memory and is gone when you quit.
-- AI usage is read from the files T3 Code, Claude Code and Codex already keep on your PC. LiquidNotch never touches your accounts or tokens.
+- AI usage is read from the files T3 Code, Claude Code and Codex already keep on your PC. LiquidNotch never touches your accounts.
 - A connected terminal agent leaves the notch a note on your PC: which agent, which folder, when, where its session log is, and what it's asking, so you can read it in the notch. The note is deleted once you answer. Of the log, only the size is read.
 - Which T3 Code chats are working, finished or waiting comes from the database it keeps on your PC, which LiquidNotch only reads.
+- OpenBot is **off** until you turn it on. Then LiquidNotch asks OpenBot, on your PC, for the list of agents and how they're doing, and nothing else. That takes the key OpenBot leaves in its own folder: it's read each time, sent only to OpenBot on this PC, and never saved.
 - Text copied from the screen is read by Windows on your PC. The picture is never saved or sent anywhere.
 
 ## Good to know

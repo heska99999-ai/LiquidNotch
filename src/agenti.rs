@@ -149,7 +149,7 @@ fn manca(s: i64) -> String {
 }
 
 /// "2026-12-29T02:10:00.000Z" in secondi dal 1970.
-fn istante(s: &str) -> Option<i64> {
+pub fn istante(s: &str) -> Option<i64> {
     let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
     let (a, m, g) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
     if !(1..=12).contains(&m) || !(1..=31).contains(&g) {

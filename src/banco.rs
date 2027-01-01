@@ -117,6 +117,8 @@ pub fn esegui(sfondo_path: &str, out: &str) {
     if std::env::var_os("FINESTRA").is_some() {
         d.novita = crate::aggiorna::finta("1.3.0", crate::aggiorna::Stato::Fermo);
         d.config.t3 = true;
+        d.config.openbot = true;
+        d.config.finestre = match std::env::var("FINESTRE").as_deref() { Ok("1") => crate::state::Finestre::Ingrandite, Ok("2") => crate::state::Finestre::Desktop, _ => Default::default() };
         d.config.in_vista = vec![crate::voci::Voce::Gpu, crate::voci::Voce::Cpu, crate::voci::Voce::Agente];
         let l = |minuti, usato| crate::agenti::Limite { minuti, usato, azzera: Some(crate::t3::adesso() + 9000) };
         d.agenti = ["Claude", "Codex"].map(|n| crate::agenti::Agente { nome: n.into(), gruppo: String::new(), istanza: String::new(), letto: 0, limiti: vec![l(300, 44.0), l(10080, 57.0)] }).to_vec();

@@ -656,6 +656,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
     crate::eventi::avvia(data.clone());
     crate::t3::avvia(data.clone());
     crate::attese::avvia(data.clone());
+    crate::openbot::avvia(data.clone());
     crate::agenti::avvia(data.clone());
     crate::parole::avvia(data.clone());
     crate::gioco::avvia(data.clone());
@@ -959,6 +960,7 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                         }).unwrap_or_default();
                         match riga {
                             Some(t) if crate::attese::e_di_qui(&t) => crate::attese::vai(&t, &data),
+                            Some(t) if crate::openbot::e_suo(&t) => crate::openbot::apri(&t),
                             Some(t) => {
                                 if let Some(l) = crate::t3::collegamento(&t) {
                                     crate::t3::apri(&l);
@@ -1010,6 +1012,8 @@ pub fn spawn_background_workers(data: SharedData) -> Sender<BackendCommand> {
                     BackendCommand::Apri(cosa) => {
                         if crate::attese::e_di_qui(&cosa) {
                             crate::attese::vai(&cosa, &data);
+                        } else if crate::openbot::e_suo(&cosa) {
+                            crate::openbot::apri(&cosa);
                         } else if cosa.starts_with("t3code://") || Some(cosa.as_str()) == crate::t3::programma() {
                             crate::t3::apri(&cosa);
                         } else if cosa.ends_with(":\\") {

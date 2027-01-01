@@ -152,6 +152,9 @@ struct Fatti {
     /// Claude Code o Codex si segnano le quote da soli
     quote: bool,
     t3: bool,
+    openbot: bool,
+    /// Quanti dei suoi agenti si lasciano vedere
+    di_openbot: usize,
     /// Gli agenti da terminale trovati su questo PC
     terminale: Vec<(u8, crate::attese::Stato)>,
     antigravity: bool,
@@ -248,7 +251,7 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("robot", tr("Scorciatoia per gli agenti"),
                     if f.occupate[4] { tr("Già usata da un altro programma: scegline un'altra") } else { tr("Va da chi ti aspetta, poi al prossimo") },
                     Scelta(combinazioni(&scorciatoia::PER_CHI_ASPETTA), c.scorciatoia_aspetta as usize),
-                    Config(|c, i| c.scorciatoia_aspetta = i as u8)).se(c.t3),
+                    Config(|c, i| c.scorciatoia_aspetta = i as u8)).se(c.t3 || c.openbot),
             ]),
             g("", vec![
                 Riga::new("clock", tr("Orologio"), tr("Formato dell'ora"), Scelta(vec![tr("24 ore"), tr("12 ore")], c.ore12 as usize), Config(|c, i| c.ore12 = i == 1)),
@@ -271,6 +274,9 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("app-window", tr("Pannello"), tr("Da aperto. Si apre mentre la cambi"), Cursore(c.scala), Config(|c, i| c.scala = percento(i))),
             ]),
             g("", schermo(f).into_iter().chain([
+                Riga::new("app-window", tr("Con altre finestre"), if c.finestre == Finestre::Sempre { tr("Resta sempre in vista, sopra a tutto") } else { tr("Torna col mouse contro il bordo in alto") },
+                    Scelta(vec![tr("Visibile"), tr("Si scansa"), tr("Solo desktop")], c.finestre as usize),
+                    Config(|c, i| c.finestre = [Finestre::Sempre, Finestre::Ingrandite, Finestre::Desktop][i])),
                 Riga::new("frame-corners", tr("Visibile negli screenshot"), tr("Se spento non compare in catture e dirette"), Interruttore(c.capturable), Config(|c, _| c.capturable = !c.capturable)),
             ]).collect()),
         ],
@@ -297,9 +303,10 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
                 Riga::new("tray", tr("Ripiano"), tr("Quanti file ci hai lasciato"), Interruttore(c.bolla.ripiano), Config(|c, _| c.bolla.ripiano = !c.bolla.ripiano)),
                 Riga::new("bell", tr("Notifiche da leggere"), tr("L'icona di chi ha scritto, finché non le apri"), Interruttore(c.bolla.notifiche), Config(|c, _| c.bolla.notifiche = !c.bolla.notifiche)),
             ];
-            if f.t3 || !f.terminale.is_empty() {
-                b.insert(0, Riga::new("check-circle", tr("Agenti che hanno finito"), tr("Con un pallino, finché non apri la chat"), Interruttore(c.bolla.finiti), Config(|c, _| c.bolla.finiti = !c.bolla.finiti)).se(f.t3 && c.bolla.t3));
-                b.insert(0, Riga::new("chat-circle-dots", if f.terminale.is_empty() { "T3 Code" } else { tr("Agenti IA") }, tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
+            if f.t3 || f.openbot || !f.terminale.is_empty() {
+                let solo_t3 = f.terminale.is_empty() && !f.openbot;
+                b.insert(0, Riga::new("check-circle", tr("Agenti che hanno finito"), tr("Con un pallino, finché non apri la chat"), Interruttore(c.bolla.finiti), Config(|c, _| c.bolla.finiti = !c.bolla.finiti)).se((f.t3 || f.openbot) && c.bolla.t3));
+                b.insert(0, Riga::new("chat-circle-dots", if solo_t3 { "T3 Code" } else { tr("Agenti IA") }, tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.bolla.t3), Config(|c, _| c.bolla.t3 = !c.bolla.t3)));
             }
             let mut gruppi = vec![g("", v), g(tr("Nelle bolle accanto"), b)];
             if c.in_vista.contains(&Voce::Agente) && f.agenti.len() > 1 {
@@ -365,11 +372,20 @@ fn pagina(sez: usize, f: &Fatti) -> Vec<Gruppo> {
             if f.t3 {
                 ia.push(Riga::new("chat-circle-dots", "T3 Code", tr("Conversazioni al lavoro o che aspettano te"), Interruttore(c.t3), Config(|c, _| c.t3 = !c.t3)));
             }
+            if f.openbot {
+                let spiega = match f.di_openbot {
+                    _ if !c.openbot => tr("I suoi agenti fra le bolle. Legge solo a che punto sono").into(),
+                    0 => tr("Non ne vedo. In OpenBot: agente, Permissions, Local scripts, View only").into(),
+                    1 => tr("Collegato: vede un agente").to_string(),
+                    n => tf("Collegato: vede {} agenti", &[&n]),
+                };
+                ia.push(Riga::new("robot", "OpenBot", spiega, Interruttore(c.openbot), Config(|c, _| c.openbot = !c.openbot)));
+            }
             if f.t3 || f.quote {
                 ia.push(Riga::new("robot", tr("Quota quasi finita"), tr("Quando un agente IA arriva al 90%"), Interruttore(c.avvisa.agenti), Config(|c, _| c.avvisa.agenti = !c.avvisa.agenti)));
             }
-            if f.t3 || !f.terminale.is_empty() {
-                let qualcuno = c.t3 && f.t3 || f.terminale.iter().any(|t| t.1 == Stato::Acceso);
+            if f.t3 || f.openbot || !f.terminale.is_empty() {
+                let qualcuno = c.t3 && f.t3 || c.openbot && f.openbot || f.terminale.iter().any(|t| t.1 == Stato::Acceso);
                 ia.push(Riga::new("sparkle", tr("Luce quando aspetta te"), tr("Il bordo resta acceso finché un agente non ha la tua risposta"), Interruttore(c.avvisa.attesa), Config(|c, _| c.avvisa.attesa = !c.avvisa.attesa)).se(qualcuno));
                 ia.push(Riga::new("eye", tr("Mostra cosa chiedono"), tr("Il comando, il file o la domanda, sotto a chi aspetta"), Interruttore(c.chiedono), Config(|c, _| c.chiedono = !c.chiedono)).se(qualcuno));
                 let collegato = |n: &str| f.terminale.iter().any(|t| STRUMENTI[t.0 as usize].nome == n && t.1 == Stato::Acceso);
@@ -680,6 +696,8 @@ impl Fin {
         }
         n.schermi = schermi::tutti();
         n.t3 = crate::t3::programma().is_some();
+        n.openbot = crate::openbot::programma().is_some();
+        n.di_openbot = if n.cfg.openbot { crate::openbot::VISTI.load(Ordering::Relaxed) } else { 0 };
         n.quote = crate::agenti::locali();
         n.terminale = STRUMENTI.iter().enumerate().filter(|(_, s)| s.presente()).map(|(i, s)| (i as u8, s.stato())).collect();
         n.antigravity = crate::attese::ha_antigravity();
@@ -1512,6 +1530,11 @@ pub fn apri(data: SharedData, cmd: Sender<BackendCommand>, pagina: usize) {
     });
 }
 
+/// La finestra delle impostazioni è questa?
+pub fn e_lei(h: HWND) -> bool {
+    !h.0.is_null() && h.0 as isize == FINESTRA.load(Ordering::Relaxed)
+}
+
 /// Il programma sta per uscire.
 pub fn chiudi() {
     let h = FINESTRA.load(Ordering::Relaxed);
@@ -1833,7 +1856,7 @@ mod tests {
     fn ogni_riga_fa_qualcosa() {
         let base = AppConfig { t3: true, ..Default::default() };
         let agente = crate::agenti::Agente { nome: "Claude".into(), gruppo: String::new(), istanza: String::new(), letto: 0, limiti: vec![] };
-        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, batteria: true, terminale: (0..STRUMENTI.len() as u8).map(|i| (i, Stato::Acceso)).collect(), antigravity: true, ..Default::default() };
+        let f = Fatti { cfg: base.clone(), agenti: vec![agente], gpu: true, temp_cpu: true, t3: true, openbot: true, batteria: true, terminale: (0..STRUMENTI.len() as u8).map(|i| (i, Stato::Acceso)).collect(), antigravity: true, ..Default::default() };
         let mut viste = 0;
         for sez in 0..SEZIONI {
             for riga in pagina(sez, &f).into_iter().flat_map(|g| g.righe) {
@@ -1925,7 +1948,7 @@ mod tests {
         assert_eq!(f.data.lock().unwrap().config.style, NotchStyle::FloatingPill);
         f.tasto(VK_TAB, true);
         f.tasto(VK_TAB, true);
-        assert_eq!(f.fuoco, Some(Zona::Riga(4, 0)), "all'indietro si riparte dal fondo");
+        assert_eq!(f.fuoco, Some(Zona::Riga(5, 0)), "all'indietro si riparte dal fondo");
         f.tasto(VK_SPACE, false);
         assert!(f.data.lock().unwrap().config.capturable);
     }

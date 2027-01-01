@@ -24,6 +24,7 @@ mod loghi;
 mod luogo;
 mod monitors;
 mod notturna;
+mod openbot;
 mod pannelli;
 mod parole;
 mod pile;
@@ -83,7 +84,7 @@ use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTI
 use animation::{HitId, MotionState, TransientHudKind};
 use lingua::tr;
 use renderer::Renderer;
-use state::{ActiveTab, AppConfig, BackendCommand, Prestazioni, SharedData, TrayMenuEvent};
+use state::{ActiveTab, AppConfig, BackendCommand, Finestre, Prestazioni, SharedData, TrayMenuEvent};
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_CAPTURECHANGED: u32 = 0x0215;
@@ -259,8 +260,8 @@ unsafe fn applica(hwnd: HWND) {
     if cambia(|c| c.scorciatoia_microfono as i64) {
         scorciatoia::registra(hwnd, scorciatoia::MICROFONO, cfg.scorciatoia_microfono);
     }
-    if cambia(|c| if c.t3 { c.scorciatoia_aspetta as i64 } else { 0 }) {
-        scorciatoia::registra(hwnd, scorciatoia::ASPETTA, if cfg.t3 { cfg.scorciatoia_aspetta } else { 0 });
+    if cambia(|c| if c.t3 || c.openbot { c.scorciatoia_aspetta as i64 } else { 0 }) {
+        scorciatoia::registra(hwnd, scorciatoia::ASPETTA, if cfg.t3 || cfg.openbot { cfg.scorciatoia_aspetta } else { 0 });
     }
     if cambia(|c| c.lingua as i64) {
         monitors::tray_remove(hwnd);
@@ -497,6 +498,10 @@ struct UiState {
     user_hidden: bool,
     /// C'è un gioco davanti: la finestra si mostra solo mentre passa un avviso
     in_gioco: bool,
+    /// Non è un gioco: si è fatto da parte per una finestra, come scelto nelle impostazioni
+    via: bool,
+    /// C'è una finestra per cui farsi da parte, e da quanti giri invece sembra il contrario
+    ingombro: (bool, u8),
     /// Lo si è fatto scendere sopra a un gioco o a un video: intanto vale come se non ci fosse, poi torna su
     chiamato: Option<Chiamato>,
     /// L'ultima finestra a schermo intero vista davanti, finché resta lì sotto: col tasto Windows si apre Start e il gioco è ancora dietro
@@ -557,7 +562,7 @@ fn is_foreground_fullscreen(self_hwnd: HWND) -> bool {
     fg != self_hwnd && copre_lo_schermo(fg)
 }
 
-fn classe(h: HWND) -> String {
+pub fn classe(h: HWND) -> String {
     let mut c = [0u16; 64];
     let n = unsafe { GetClassNameW(h, &mut c) };
     String::from_utf16_lossy(&c[..n.max(0) as usize])
@@ -919,6 +924,22 @@ impl UiState {
         sopra && self.sotto.is_some() && self.chiamato.is_none() && !self.in_gioco && !self.user_hidden && di_passaggio(unsafe { GetForegroundWindow() })
     }
 
+    /// C'è una finestra per cui farsi da parte? Due occhiate uguali: mentre una si apre o si ingrandisce la risposta va e viene.
+    fn guarda_finestre(&mut self, quando: Finestre) -> bool {
+        let (era, conta) = self.ingombro;
+        self.ingombro = match schermi::ingombro(quando) {
+            ora if ora == era => (era, 0),
+            ora if conta >= 1 => (ora, 0),
+            _ => (era, conta + 1),
+        };
+        self.ingombro.0
+    }
+
+    /// Lì sotto c'è un gioco vero: niente clic, niente vetro e niente bordo.
+    fn sopra_a_un_gioco(&self) -> bool {
+        !self.via && gioco::E_UN_GIOCO.load(Ordering::Relaxed)
+    }
+
     /// Lo si sta ancora usando? Conta i giri in cui non lo tocca nessuno.
     fn finito_di_usare(&mut self) -> bool {
         let usato = self.cursor_inside || self.is_expanded(false) || self.motion.hud_remaining > 0.0;
@@ -1028,7 +1049,7 @@ impl UiState {
 
     fn sync_backdrop_active(&self) {
         // In gioco niente cattura dello schermo: il vetro diventa scuro e non pesa sui fotogrammi
-        let in_partita = self.in_gioco || self.chiamato.is_some() && gioco::E_UN_GIOCO.load(Ordering::Relaxed);
+        let in_partita = if self.via { self.fullscreen_hidden } else { self.in_gioco || self.chiamato.is_some() && self.sopra_a_un_gioco() };
         let active = self.vetro_vivo && !self.user_hidden && !in_partita;
         let _ = self.cmd_tx.send(BackendCommand::SetBackdropActive(active));
     }
@@ -1129,7 +1150,7 @@ impl UiState {
         let keep_running = !self.user_hidden
             && !self.fullscreen_hidden
             && (pending_timers || self.motion.is_animating(&snapshot));
-        self.lento = if pending_timers || self.cursor_inside { 0 } else { self.motion.da_saltare(&snapshot).max(self.in_gioco as u8) };
+        self.lento = if pending_timers || self.cursor_inside { 0 } else { self.motion.da_saltare(&snapshot).max((self.in_gioco && !self.via) as u8) };
         if RISPARMIA.load(Ordering::Relaxed) {
             self.lento = self.lento.max(animation::passo_risparmio());
         }
@@ -2452,10 +2473,11 @@ unsafe fn wnd_proc_inner(
                     let mut ridai: Option<Option<HWND>> = None;
                     let mut tasti = None;
                     let mut tieni = false;
+                    let mut si_scansa = false;
                     UI.with(|cell| {
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(ui) = guard.as_mut() {
-                                let (hide_fs_cfg, exclude_cfg, bd_avail, bd_reset_seq) = ui
+                                let (hide_fs_cfg, exclude_cfg, bd_avail, bd_reset_seq, finestre) = ui
                                     .data
                                     .lock()
                                     .map(|g| {
@@ -2464,9 +2486,10 @@ unsafe fn wnd_proc_inner(
                                             !g.config.capturable,
                                             g.backdrop.available,
                                             g.backdrop.affinity_reset_seq,
+                                            g.config.finestre,
                                         )
                                     })
-                                    .unwrap_or((true, true, false, 0));
+                                    .unwrap_or((true, true, false, 0, Finestre::Sempre));
                                 if bd_avail {
                                     ui.affinity_reset_attempts = 0;
                                 }
@@ -2482,32 +2505,65 @@ unsafe fn wnd_proc_inner(
                                 if ui.altrove >= 3 {
                                     (ui.altrove, segui) = (0, true);
                                 }
-                                let davanti = hide_fs_cfg && is_foreground_fullscreen(hwnd) && sul_nostro_schermo();
+                                let intero = is_foreground_fullscreen(hwnd) && sul_nostro_schermo();
+                                let davanti = hide_fs_cfg && intero;
                                 if davanti {
                                     ui.sotto = Some(GetForegroundWindow());
                                 } else if ui.sotto.is_some_and(|h| !hide_fs_cfg || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || !copre_lo_schermo(h)) {
                                     ui.sotto = None;
                                 }
                                 tieni = ui.da_tenere();
+                                // Con Start aperto sopra a un gioco lo si sta cercando, e mentre si sceglie nelle impostazioni si deve vedere
+                                let fg = GetForegroundWindow();
+                                let mai = intero || ui.sotto.is_some() && fg != hwnd && di_passaggio(fg) || finestra::e_lei(fg);
+                                let ingombro = ui.guarda_finestre(if mai { Finestre::Sempre } else { finestre });
+                                let via = !davanti && ingombro && !ui.chiamato.as_ref().is_some_and(|c| Some(c.sopra) == ui.sotto);
                                 // Chiamato: finché lo si usa è come se lì sotto non ci fosse niente
-                                let resta = ui.chiamato.as_ref().is_some_and(|c| davanti || hide_fs_cfg && GetForegroundWindow() == hwnd && IsWindow(c.sopra).as_bool());
+                                let resta = ui.chiamato.as_ref().is_some_and(|c| davanti || ingombro || hide_fs_cfg && GetForegroundWindow() == hwnd && IsWindow(c.sopra).as_bool());
                                 if !resta {
                                     ui.chiamato = None;
                                 } else if ui.finito_di_usare() {
                                     ridai = Some(ui.torna_su());
                                 }
-                                let fs = ridai.is_some() || davanti && ui.chiamato.is_none();
-                                let sotto = fs || ui.chiamato.is_some();
+                                // Per una finestra non c'è fretta: prima si finisce di usarlo
+                                let libero = ui.in_gioco || !ui.cursor_inside && !ui.is_expanded(false);
+                                let fs = ridai.is_some() || ui.chiamato.is_none() && (davanti || ingombro && libero);
+                                let sotto = (fs || ui.chiamato.is_some()) && !via;
                                 IN_GIOCO.store(sotto, Ordering::Relaxed);
                                 let (tasto, generale, bordo) = ui.data.lock().map(|g| (g.config.scorciatoia_intero, g.config.scorciatoia, g.config.chiama_dal_bordo)).unwrap_or_default();
                                 tasti = Some(if sotto && tasto != generale { tasto } else { 0 });
-                                let bordo = bordo && fs && ui.in_gioco && !ui.user_hidden && !gioco::E_UN_GIOCO.load(Ordering::Relaxed);
-                                ui.spinge = match ui.spinge {
-                                    _ if !bordo || !schermi::lo_chiama() => 0,
-                                    u8::MAX => u8::MAX,
-                                    n => n + 1,
-                                };
-                                if fs != ui.in_gioco {
+                                let era_via = std::mem::replace(&mut ui.via, via);
+                                let bordo = (bordo || via) && fs && ui.in_gioco && !ui.user_hidden && !ui.sopra_a_un_gioco();
+                                if bordo {
+                                    let (preme, ha_premuto) = schermi::ha_premuto();
+                                    ui.spinge = match ui.spinge {
+                                        _ if !schermi::lo_chiama() => 0,
+                                        u8::MAX => u8::MAX,
+                                        n if preme || n > 0 && ha_premuto => u8::MAX,
+                                        n => n + 1,
+                                    };
+                                } else {
+                                    ui.spinge = 0;
+                                }
+                                ui.motion.via = via;
+                                let cambia = fs != ui.in_gioco || fs && via != era_via;
+                                if cambia && fs && via {
+                                    // Si vede salire; la finestra si toglie quando è arrivato
+                                    ui.in_gioco = true;
+                                    ui.motion.da_parte();
+                                    (ui.hover_dwell_since, ui.leave_grace_since) = (None, None);
+                                    si_scansa = ui.motion.hud_remaining <= 0.0;
+                                    ui.ensure_anim_timer();
+                                } else if cambia && !fs && era_via {
+                                    (ui.in_gioco, ui.fullscreen_hidden) = (false, false);
+                                    ui.motion.scendi();
+                                    ui.motion.reset_clock();
+                                    if !ui.user_hidden {
+                                        // Si disegna prima di mostrarla: altrimenti lampeggia l'ultima immagine di prima
+                                        ui.tick_and_present();
+                                        show_cmd = Some((true, exclude_cfg));
+                                    }
+                                } else if cambia {
                                     ui.in_gioco = fs;
                                     ui.fullscreen_hidden = fs;
                                     ui.motion.cambia_gioco(fs);
@@ -2536,6 +2592,7 @@ unsafe fn wnd_proc_inner(
                                     show_cmd = Some((true, exclude_cfg));
                                 } else if ui.in_gioco && ui.fullscreen_hidden && !ui.user_hidden {
                                     // Nascosti dietro al gioco: si scende solo se è arrivato un avviso
+                                    ui.motion.passa(0.18);
                                     let novita = ui.data.lock().map(|g| ui.motion.novita(&g)).unwrap_or(false);
                                     if novita {
                                         ui.motion.reset_clock();
@@ -2547,7 +2604,7 @@ unsafe fn wnd_proc_inner(
                                             show_cmd = Some((true, exclude_cfg));
                                         }
                                     }
-                                } else if ui.in_gioco && !ui.user_hidden && ui.motion.hud_remaining > 0.0 && !gioco::E_UN_GIOCO.load(Ordering::Relaxed) && !IsWindowVisible(hwnd).as_bool() {
+                                } else if ui.in_gioco && !ui.user_hidden && ui.motion.hud_remaining > 0.0 && !ui.sopra_a_un_gioco() && !IsWindowVisible(hwnd).as_bool() {
                                     // Un avviso arrivato mentre risaliva, o prima di sapere che non è un gioco: si deve poter premere
                                     show_cmd = Some((true, exclude_cfg));
                                 } else if ui.in_gioco && !ui.user_hidden && ui.motion.rientrata() {
@@ -2609,6 +2666,9 @@ unsafe fn wnd_proc_inner(
                             scorciatoia::registra(hwnd, scorciatoia::INTERO, quale);
                         }
                     }
+                    if si_scansa {
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                    }
                     if let Some(a_chi) = ridai {
                         // Mentre risale i clic sono già di chi sta sotto
                         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -2617,7 +2677,7 @@ unsafe fn wnd_proc_inner(
                         }
                     }
                     if let Some((visible, exclude)) = show_cmd {
-                        let clic = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| !ui.in_gioco || !gioco::E_UN_GIOCO.load(Ordering::Relaxed))).unwrap_or(true));
+                        let clic = UI.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|ui| !ui.in_gioco || !ui.sopra_a_un_gioco())).unwrap_or(true));
                         // In gioco si vede ma i clic passano al gioco. Sopra a un video invece si può premere
                         set_window_visible_safe(hwnd, visible, exclude, clic);
                         if visible {
@@ -2851,6 +2911,8 @@ fn main() {
                 expanded_hover: false,
                 user_hidden: false,
                 in_gioco: false,
+                via: false,
+                ingombro: (false, 0),
                 chiamato: None,
                 sotto: None,
                 spinge: 0,
