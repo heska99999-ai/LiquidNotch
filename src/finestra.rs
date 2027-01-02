@@ -1742,7 +1742,6 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            let _ = ReleaseCapture();
             let (x, y) = punto();
             let fai = con(|f| {
                 let z = f.trova(x, y);
@@ -1753,6 +1752,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 f.ridisegna();
                 r
             });
+            // Solo ora: WM_CAPTURECHANGED arriva subito e dimentica cosa si era premuto
+            let _ = ReleaseCapture();
             esterno(h, fai.flatten());
             LRESULT(0)
         }
