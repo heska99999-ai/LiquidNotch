@@ -49,7 +49,7 @@ pub(crate) fn cascata(m: &MotionState, i: usize) -> f32 {
 }
 
 /// Simbolo di riserva quando la shell non ha l'icona di chi notifica.
-fn simbolo_app(nome: &str) -> &'static str {
+pub(crate) fn simbolo_app(nome: &str) -> &'static str {
     match nome {
         "Sicurezza di Windows" | "Windows Security" => "shield-check",
         "Sistema" | "System" | "Windows Update" => "gear-six+",

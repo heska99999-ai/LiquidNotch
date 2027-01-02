@@ -50,6 +50,7 @@ pub fn glifo(nome: &str) -> Option<(Option<char>, char, Modo)> {
         "game-controller" => (Some('\u{e26e}'), '\u{e26f}', Velo),
         "gauge" => (Some('\u{e628}'), '\u{e629}', Velo),
         "gear-six" => (Some('\u{e272}'), '\u{e273}', Velo),
+        "gear-six+" => (Some('\u{e272}'), '\u{e273}', Pieno),
         "graphics-card" => (Some('\u{e612}'), '\u{e613}', Velo),
         "hard-drive" => (Some('\u{e29e}'), '\u{e29f}', Velo),
         "headphones" => (Some('\u{e2a6}'), '\u{e2a7}', Velo),
@@ -146,6 +147,10 @@ mod tests {
                     assert!(super::glifo(nome).is_some() || crate::loghi::pixel(nome).is_some(), "{f}:{}: {nome}", i + 1);
                 }
             }
+        }
+        for app in ["Sicurezza di Windows", "Windows Security", "Sistema", "System", "Windows Update", "Agente IA", "AI agent", "Altro"] {
+            let nome = crate::pannelli::simbolo_app(app);
+            assert!(super::glifo(nome).is_some(), "simbolo_app({app}): {nome}");
         }
     }
 }
