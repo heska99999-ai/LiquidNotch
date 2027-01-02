@@ -891,6 +891,12 @@ impl UiState {
                 let _ = self.cmd_tx.send(BackendCommand::ActivateNotificationApp(nuove[0]));
                 return;
             }
+            Satellite::Scarichi => {
+                if let Some(s) = d.scarichi.iter().find(|s| !s.percorso.is_empty()) {
+                    let _ = self.cmd_tx.send(BackendCommand::Apri(s.percorso.clone()));
+                }
+                return;
+            }
             Satellite::Timer | Satellite::File => {
                 self.notif_panel_open = false;
                 self.tab = if cosa == Satellite::Timer { ActiveTab::Timer } else { ActiveTab::File };
