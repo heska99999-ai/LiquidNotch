@@ -307,7 +307,7 @@ const TESTI: &[(&str, &str)] = &[
     ("Clic", "Click"),
     ("Scorciatoia", "Shortcut"),
     ("Copia testo dallo schermo", "Copy text from the screen"),
-    ("Accanto a Cattura. Lo legge Windows, sul tuo PC", "Next to Capture. Windows reads it, on your PC"),
+    ("Accanto a Cattura. Lo legge Windows, sul tuo PC", "Next to Snip. Windows reads it, on your PC"),
     ("Scorciatoia per il testo", "Text shortcut"),
     ("Scorciatoia per le notifiche", "Notifications shortcut"),
     ("Agenti", "Agents"),

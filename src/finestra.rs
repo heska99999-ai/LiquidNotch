@@ -47,6 +47,7 @@ const T2: f32 = 0.68;
 const T3: f32 = 0.54;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+const WM_CAPTURECHANGED: u32 = 0x0215;
 const OGNI_SECONDO: usize = 1;
 /// Era già aperta: va alla pagina scritta nel messaggio
 const WM_PAGINA: u32 = WM_APP + 1;
@@ -1472,6 +1473,9 @@ impl Fin {
             let Some(rt) = (unsafe { self.fabbrica.CreateHwndRenderTarget(&p, &hp) }).ok().and_then(|r| r.cast().ok()) else { return };
             self.collega(rt);
         }
+        if self.rt.is_none() || self.pen.is_none() {
+            return;
+        }
         let s = self.dpi / 96.0;
         unsafe { self.rt().BeginDraw() };
         self.disegna(w as f32 / s, h as f32 / s);
@@ -1487,11 +1491,13 @@ impl Fin {
     }
 
     fn collega(&mut self, rt: ID2D1RenderTarget) {
-        unsafe {
+        let pen = unsafe {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            self.pen = rt.CreateSolidColorBrush(&bianco(1.0), None).ok();
-        }
+            rt.CreateSolidColorBrush(&bianco(1.0), None).ok()
+        };
+        let Some(pen) = pen else { return };
         self.loghi.borrow_mut().clear();
+        self.pen = Some(pen);
         self.rt = Some(rt);
     }
 }
@@ -1548,12 +1554,10 @@ pub fn chiudi() {
 unsafe fn esegui(f: Fin) -> windows::core::Result<()> {
     let inst = GetModuleHandleW(None)?;
     let classe = w!("LiquidNotchImpostazioni");
-    let icona = crate::monitors::create_tray_icon().unwrap_or_default();
     RegisterClassW(&WNDCLASSW {
         lpfnWndProc: Some(proc),
         hInstance: inst.into(),
         hCursor: LoadCursorW(None, IDC_ARROW)?,
-        hIcon: icona,
         hbrBackground: HBRUSH::default(),
         lpszClassName: classe,
         ..Default::default()
@@ -1574,6 +1578,11 @@ unsafe fn esegui(f: Fin) -> windows::core::Result<()> {
         WINDOW_EX_STYLE(0), classe, &HSTRING::from(titolo), stile,
         (a.left + a.right - w) / 2, (a.top + a.bottom - h) / 2, w, h, None, None, inst, None,
     )?;
+    let icona = crate::monitors::create_tray_icon();
+    if let Some(icona) = icona {
+        SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_BIG as usize), LPARAM(icona.0 as isize));
+        SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icona.0 as isize));
+    }
     let scura: i32 = 1;
     let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &scura as *const _ as *const _, 4);
     let tinta = COLORREF(FONDO[0] as u32 | (FONDO[1] as u32) << 8 | (FONDO[2] as u32) << 16);
@@ -1586,11 +1595,13 @@ unsafe fn esegui(f: Fin) -> windows::core::Result<()> {
     let _ = UpdateWindow(hwnd);
     let _ = SetForegroundWindow(hwnd);
     let mut m = MSG::default();
-    while GetMessageW(&mut m, None, 0, 0).as_bool() {
+    while GetMessageW(&mut m, None, 0, 0).0 > 0 {
         let _ = TranslateMessage(&m);
         DispatchMessageW(&m);
     }
-    let _ = DestroyIcon(icona);
+    if let Some(icona) = icona {
+        let _ = DestroyIcon(icona);
+    }
     Ok(())
 }
 
@@ -1743,6 +1754,14 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
                 r
             });
             esterno(h, fai.flatten());
+            LRESULT(0)
+        }
+        WM_CAPTURECHANGED => {
+            con(|f| {
+                f.premuta = None;
+                f.tira = None;
+                f.ridisegna();
+            });
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
