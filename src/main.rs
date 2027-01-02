@@ -836,7 +836,14 @@ impl UiState {
                 (self.motion.dentro, self.motion.previsioni) = (true, false);
                 ActiveTab::Monitor
             }
-            Dove::Scheda(t) => t,
+            Dove::Scheda(t) => {
+                if t == ActiveTab::ControlCenter {
+                    self.mixer_open = false;
+                } else if t == ActiveTab::Monitor {
+                    self.motion.dentro = false;
+                }
+                t
+            }
         };
         let c_e = self.data.lock().map(|g| g.config.mostra(scheda)).unwrap_or(true);
         self.tab = if c_e { scheda } else { ActiveTab::ControlCenter };
@@ -1101,6 +1108,7 @@ impl UiState {
         if !expanded && self.motion.expand_t.pos < 0.02 {
             // La prossima volta si riparte dalle schede, non da dove si era finiti
             self.notif_panel_open = false;
+            self.mixer_open = false;
             if snapshot.config.schede.casa {
                 self.tab = ActiveTab::Casa;
             }
@@ -1793,8 +1801,8 @@ unsafe fn wnd_proc_inner(
                                     });
                                     if let Some((t, meteo)) = porta {
                                         ui.tab = t;
-                                        if meteo {
-                                            (ui.motion.dentro, ui.motion.previsioni) = (true, true);
+                                        if t == ActiveTab::Monitor {
+                                            (ui.motion.dentro, ui.motion.previsioni) = (meteo, meteo);
                                         }
                                     }
                                 }
@@ -2237,7 +2245,7 @@ unsafe fn wnd_proc_inner(
                             if over_bright {
                                 let _ = ui.cmd_tx.send(BackendCommand::AdjustBrightness(step));
                             } else {
-                                if !ui.expanded_hover {
+                                if !ui.is_expanded(pinned) {
                                     ui.hover_dwell_since = None;
                                     ui.motion.trigger_hud(TransientHudKind::Volume, 1.85);
                                 }
@@ -2909,7 +2917,7 @@ fn main() {
                 motion: MotionState::new(),
                 data,
                 cmd_tx,
-                tab: ActiveTab::default(),
+                tab: if cfg.schede.casa { ActiveTab::Casa } else { ActiveTab::ControlCenter },
                 notif_panel_open: false,
                 mixer_open: false,
                 anteprima: None,

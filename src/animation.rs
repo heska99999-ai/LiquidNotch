@@ -1109,6 +1109,7 @@ impl MotionState {
     pub fn dismiss_hud(&mut self) {
         self.hud_remaining = 0.0;
         self.hud_kind = TransientHudKind::None;
+        self.finito = None;
     }
 
     pub fn trigger_press(&mut self, id: HitId, x: f32, y: f32) {
@@ -2448,5 +2449,14 @@ mod tests {
             m.step_dt(1.0 / 120.0, None, false, &data);
         }
         assert!(!m.is_animating(&data));
+    }
+
+    #[test]
+    fn dismiss_hud_azzera_appena_finito() {
+        let mut m = MotionState::new();
+        m.finito = Some((TransientHudKind::Notification, Instant::now()));
+        assert_eq!(m.appena_finito(), Some(TransientHudKind::Notification));
+        m.dismiss_hud();
+        assert_eq!(m.appena_finito(), None);
     }
 }
