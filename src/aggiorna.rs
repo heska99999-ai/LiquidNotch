@@ -14,7 +14,8 @@ use serde_json::Value;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{
-    CreateEventW, OpenEventW, SetEvent, WaitForMultipleObjects, CREATE_NO_WINDOW, DETACHED_PROCESS, EVENT_MODIFY_STATE,
+    CreateEventW, OpenEventW, ResetEvent, SetEvent, WaitForMultipleObjects, CREATE_NO_WINDOW, DETACHED_PROCESS,
+    EVENT_MODIFY_STATE,
 };
 
 use crate::eventi::{annuncia, Tipo};
@@ -285,8 +286,17 @@ fn scambia(exe: &Path, nuovo: &[u8]) -> Result<(), Guaio> {
 
 /// La versione nuova non parte: torna quella di prima.
 fn annulla(exe: &Path) {
-    if vecchio(exe).exists() && std::fs::remove_file(exe).is_ok() {
-        let _ = std::fs::rename(vecchio(exe), exe);
+    let prima = vecchio(exe);
+    if !prima.exists() {
+        return;
+    }
+    // Se il file nuovo era già sparito a un tentativo prima, va rimesso al suo posto quello vecchio
+    let tolto = match std::fs::remove_file(exe) {
+        Ok(()) => true,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    if tolto {
+        let _ = std::fs::rename(prima, exe);
     }
 }
 
@@ -294,16 +304,33 @@ fn tutto(data: &SharedData, u: &Uscita) -> Result<(), Guaio> {
     let exe = std::env::current_exe().map_err(|_| Guaio::Cartella)?;
     let zip = scarica(u, |p| scrivi(data, |n| n.stato = Stato::Scarico(p)))?;
     scambia(&exe, &estrai(&zip).ok_or(Guaio::Zip)?)?;
-    let via = unsafe { CreateEventW(None, true, false, VIA) }.map_or(0, |h| h.0 as isize);
+    let via = unsafe {
+        match CreateEventW(None, true, false, VIA) {
+            Ok(h) => {
+                let _ = ResetEvent(h);
+                h.0 as isize
+            }
+            Err(_) => 0,
+        }
+    };
     match avvia_programma(&exe, &[]) {
         Ok(nuova) => {
             if let Ok(mut g) = GUARDIA.lock() {
                 *g = Some(Guardia { nuova, via, exe, versione: u.versione.clone() });
+            } else if via != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(via as *mut _));
+                }
             }
             crate::esci();
             Ok(())
         }
         Err(_) => {
+            if via != 0 {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(via as *mut _));
+                }
+            }
             annulla(&exe);
             Err(Guaio::Avvio)
         }
@@ -320,6 +347,16 @@ struct Guardia {
     via: isize,
     exe: PathBuf,
     versione: String,
+}
+
+impl Drop for Guardia {
+    fn drop(&mut self) {
+        if self.via != 0 {
+            unsafe {
+                let _ = CloseHandle(HANDLE(self.via as *mut _));
+            }
+        }
+    }
 }
 
 static GUARDIA: Mutex<Option<Guardia>> = Mutex::new(None);
@@ -510,6 +547,12 @@ mod tests {
         let letto = || std::fs::read_to_string(&exe).unwrap();
         scambia(&exe, b"due").unwrap();
         assert_eq!((letto(), std::fs::read_to_string(vecchio(&exe)).unwrap()), ("due".into(), "uno".into()));
+        annulla(&exe);
+        assert_eq!(letto(), "uno");
+        assert!(!vecchio(&exe).exists());
+        // Se il file nuovo era già stato tolto a un tentativo prima, il ripristino deve riuscire lo stesso
+        scambia(&exe, b"due").unwrap();
+        std::fs::remove_file(&exe).unwrap();
         annulla(&exe);
         assert_eq!(letto(), "uno");
         assert!(!vecchio(&exe).exists());
